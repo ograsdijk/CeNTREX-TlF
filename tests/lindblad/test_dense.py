@@ -290,9 +290,7 @@ def test_batched_density_across_time_chunks(n, reduce, nt, monkeypatch):
     assert len(solves) == 1
     if nt:
         for i, rho in enumerate(initial):
-            np.testing.assert_allclose(
-                density[i], independent(H, C, rho, times - 2.0), atol=3e-13
-            )
+            np.testing.assert_allclose(density[i], independent(H, C, rho, times - 2.0), atol=3e-13)
         np.testing.assert_allclose(np.trace(density, axis1=-2, axis2=-1), 1, atol=3e-13)
 
 
@@ -619,12 +617,116 @@ def test_grid_shared_initial_states_and_duplicate_parameters():
     rows = states()
     axis = [0.3, -0.7, 0.3]
     common = dict(solver="dense_eig", output="full", parallel=False, collect_stats=True)
-    result = grid_scan(prepared, None, (0., 0.7), scan={"delta": axis}, rho0_batch=rows, **common)
+    result = grid_scan(prepared, None, (0.0, 0.7), scan={"delta": axis}, rho0_batch=rows, **common)
     ref = solve_lindblad_batch(
-        prepared, np.tile(rows, (len(axis), 1, 1)), (0., 0.7),
-        parameter_slots=["delta"], parameter_batch=np.repeat(axis, len(rows))[:, None], **common
+        prepared,
+        np.tile(rows, (len(axis), 1, 1)),
+        (0.0, 0.7),
+        parameter_slots=["delta"],
+        parameter_batch=np.repeat(axis, len(rows))[:, None],
+        **common,
     )
     np.testing.assert_allclose(result.values, ref.values, atol=1e-13)
     np.testing.assert_array_equal(result.parameter_values, ref.parameter_values)
     assert result.trajectory_count == len(axis) * len(rows)
     assert result.solver_stats["factorization_count"] == 2
+
+
+STACK_OUTPUTS = [
+    dict(output="full"),
+    dict(output="populations"),
+    dict(output="selected", output_indices=[(1, 0), (0, 2), (2, 2)]),
+    dict(output="weighted_integral", integral_weights=[(1, 0.5), (2, 0.1)]),
+    dict(output="weighted_rate", integral_weights=[(1, 0.5)]),
+]
+
+
+@pytest.mark.parametrize("options", STACK_OUTPUTS, ids=lambda o: o["output"])
+@pytest.mark.parametrize("levels", [3, 4])
+def test_stacked_points_match_single_points(options, levels, monkeypatch):
+    from centrex_tlf.lindblad import dense
+
+    prepared, _, _ = model(levels)
+    # Zero drive and zero detuning have their own sparsity patterns.
+    scan = dict(omega=[0.0, 0.3, 1.1], delta=np.linspace(-1.0, 1.0, 9))
+    kwargs = dict(
+        scan=scan,
+        rho0_batch=states(levels),
+        solver="dense_eig",
+        output_when="saveat",
+        saveat=np.linspace(0.2, 1.7, 5),
+        parallel=False,
+        collect_stats=True,
+        **options,
+    )
+    stacked = grid_scan(prepared, None, (0.2, 1.7), **kwargs)
+    monkeypatch.setattr(dense, "_STACK_DIMENSION", 0)
+    single = grid_scan(prepared, None, (0.2, 1.7), **kwargs)
+    np.testing.assert_allclose(stacked.values, single.values, rtol=0, atol=1e-13)
+    used = [s.get("stacked_points", 0) for s in stacked.solver_stats["factorizations"]]
+    assert max(used) > 1
+    assert not any("stacked_points" in s for s in single.solver_stats["factorizations"])
+    for a, b in zip(
+        stacked.solver_stats["factorizations"],
+        single.solver_stats["factorizations"],
+        strict=True,
+    ):
+        assert a["active_dimension"] == b["active_dimension"]
+        assert a["sink_count"] == b["sink_count"]
+
+
+def test_stacked_points_with_their_own_initial_states(monkeypatch):
+    from centrex_tlf.lindblad import dense
+
+    prepared, _, _ = model(3)
+    initial = np.concatenate([states(3)] * 5)
+    deltas = np.linspace(-0.5, 0.5, len(initial))[:, None]
+    kwargs = dict(
+        parameter_slots=["delta"],
+        parameter_batch=deltas,
+        solver="dense_eig",
+        output="full",
+        parallel=False,
+    )
+    stacked = solve_lindblad_batch(prepared, initial, (0.0, 0.9), **kwargs)
+    monkeypatch.setattr(dense, "_STACK_DIMENSION", 0)
+    single = solve_lindblad_batch(prepared, initial, (0.0, 0.9), **kwargs)
+    np.testing.assert_allclose(stacked.values, single.values, rtol=0, atol=1e-13)
+
+
+def test_stack_leaves_failed_points_to_the_single_point_checks(monkeypatch):
+    from centrex_tlf.lindblad import dense
+
+    prepared, _, _ = model(3)
+    kwargs = dict(scan=dict(delta=np.linspace(0.1, 1.0, 6)), solver="dense_eig", parallel=False)
+    expected = grid_scan(prepared, states(3)[0], (0.0, 0.9), **kwargs)
+    solve, work, fallback = dense._solve_stack, dense._work, []
+
+    def corrupt(*args):
+        out, rcond, residual, failed, selected = solve(*args)
+        out[2], failed[2] = np.nan, True
+        return out, rcond, residual, failed, selected
+
+    monkeypatch.setattr(dense, "_solve_stack", corrupt)
+    monkeypatch.setattr(dense, "_work", lambda *a: fallback.append(a[1]) or work(*a))
+    got = grid_scan(prepared, states(3)[0], (0.0, 0.9), **kwargs)
+    assert len(fallback) == 1
+    np.testing.assert_allclose(got.values, expected.values, rtol=0, atol=1e-13)
+
+
+def test_defective_generator_is_rejected_in_a_scan():
+    a = smp.Symbol("a", real=True)
+    C = np.zeros((2, 3, 3))
+    C[0, 0, 1] = C[1, 1, 2] = 1
+    defective = prepare_lindblad_problem(
+        SimpleNamespace(H_symbolic=smp.diag(0, a, 0), C_array=C), dict(a=0.5)
+    )
+    with pytest.raises(ValueError, match="singular or ill-conditioned"):
+        grid_scan(
+            defective,
+            np.diag([0.0, 0.0, 1.0]),
+            (0.0, 1.0),
+            scan=dict(a=[0.1, 0.2, 0.3]),
+            solver="dense_eig",
+            parallel=False,
+        )

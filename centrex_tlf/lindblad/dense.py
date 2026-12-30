@@ -31,6 +31,11 @@ _RATES = {"weighted_rate", "photon_rate", "excited_population_rate"}
 _WORKER_EXTRACTOR: Any = None
 _WORKER_BARRIER: Any = None
 _WORKER_LIMIT: Any = None
+# Points with at most this many active coordinates are factorized as a stack.
+# Above it the matrix work dominates and points are solved one at a time.
+_STACK_DIMENSION = 96
+_STACK_BYTES = 32_000_000
+_MAX_TASK_POINTS = 256
 
 
 def _physical_workers() -> int:
@@ -260,7 +265,8 @@ class _StaticLiouvillian:
         self.slots = {name: i for i, name in enumerate(graph["slot_names"])}
         self.base_count = len(graph["base_values"])
 
-    def matrix(self, parameters: Mapping[str, complex]) -> sparse.csr_matrix:
+    def triplets(self, parameters: Mapping[str, complex]) -> tuple[Any, Any, Any]:
+        """Rows, columns and values of the generator, possibly with zeros."""
         slots, values = [], []
         for name, value in parameters.items():
             if name not in self.slots:
@@ -275,7 +281,10 @@ class _StaticLiouvillian:
         # Replaces the entire override set, including restoring unspecified
         # defaults; native invalidation prevents stale static Hamiltonian caches.
         self.evaluator.set_scalar_parameter_overrides_py(slots, np.asarray(values, complex))
-        rows, cols, values = self.evaluator.jacobian_packed_sparse_py(0.0, 0.0, "analytic")
+        return self.evaluator.jacobian_packed_sparse_py(0.0, 0.0, "analytic")
+
+    def matrix(self, parameters: Mapping[str, complex]) -> sparse.csr_matrix:
+        rows, cols, values = self.triplets(parameters)
         n = self.layout.packed_len
         matrix = sparse.csr_matrix((values, (rows, cols)), shape=(n, n))
         matrix.eliminate_zeros()
@@ -285,10 +294,10 @@ class _StaticLiouvillian:
 
 
 def _phi(w: np.ndarray, times: np.ndarray, order: int) -> np.ndarray:
-    wt = w[:, None] * times
+    wt = w[..., None] * times
     if order == 0:
         return np.exp(wt)
-    safe = np.where(w != 0, w, 1)[:, None]
+    safe = np.where(w != 0, w, 1)[..., None]
     if order == 1:
         return np.where(
             abs(wt) < 1e-7,
@@ -533,10 +542,10 @@ class DenseLindbladPropagator:
             self._cuda_full_cache.clear()
 
 
-def _factor(
+def _active_coordinates(
     matrix: sparse.csr_matrix, layout: PackedHermitianLayout, packed: np.ndarray | None
-) -> DenseLindbladPropagator:
-    start = time.perf_counter()
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Reachable, sink and excluded coordinates from the sparsity pattern alone."""
     csc = matrix.tocsc()
     sinks = np.array([i for i in range(layout.n) if csc.indptr[i] == csc.indptr[i + 1]], dtype=int)
     if packed is None:
@@ -555,6 +564,14 @@ def _factor(
     excluded = np.setdiff1d(np.arange(layout.packed_len), np.r_[keep, sinks])
     # Reduction is structural and exact: no magnitude threshold.
     assert matrix[excluded][:, np.r_[keep, sinks]].nnz == 0
+    return keep, sinks, excluded
+
+
+def _factor(
+    matrix: sparse.csr_matrix, layout: PackedHermitianLayout, packed: np.ndarray | None
+) -> DenseLindbladPropagator:
+    start = time.perf_counter()
+    keep, sinks, excluded = _active_coordinates(matrix, layout, packed)
     A = matrix[keep][:, keep].toarray()
     if len(keep):
         w, V = la.eig(A, check_finite=False)
@@ -737,9 +754,206 @@ def _work(
     return values, stats, selected
 
 
-def _worker_task(*args: Any) -> Any:
+@dataclass
+class _Stack:
+    """Points that share a sparsity pattern and an initial-state support."""
+
+    keep: np.ndarray
+    sinks: np.ndarray
+    active: tuple[np.ndarray, np.ndarray, np.ndarray]  # triplet mask, row, column
+    feed: tuple[np.ndarray, np.ndarray, np.ndarray]
+    points: list[int]
+    values: list[np.ndarray]
+
+
+def _new_stack(
+    layout: PackedHermitianLayout,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    nonzero: np.ndarray,
+    packed: np.ndarray,
+    samples: int,
+) -> _Stack | None:
+    n = layout.packed_len
+    r, c = rows[nonzero], cols[nonzero]
+    pattern = sparse.csr_matrix((np.ones(len(r)), (r, c)), shape=(n, n))
+    if pattern.nnz != len(r):  # repeated entries could cancel
+        return None
+    keep, sinks, _ = _active_coordinates(pattern, layout, packed)
+    m = len(keep)
+    if not 0 < m <= _STACK_DIMENSION or 16 * m * len(packed) * samples > _STACK_BYTES:
+        return None
+    position = np.full(n, -1)
+
+    def select(targets: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        position[:] = -1
+        position[keep] = np.arange(m)
+        column = position[cols]
+        position[:] = -1
+        position[targets] = np.arange(len(targets))
+        row = position[rows]
+        mask = np.flatnonzero(nonzero & (row >= 0) & (column >= 0))
+        return mask, row[mask], column[mask]
+
+    return _Stack(keep, sinks, select(keep), select(sinks), [], [])
+
+
+def _solve_stack(
+    layout: PackedHermitianLayout,
+    stack: _Stack,
+    values: np.ndarray,
+    packed: np.ndarray,
+    options: dict[str, Any],
+    dt: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Vectorized `_factor` and `evaluate` over points, with the same checks.
+
+    ``packed`` has shape (point, initial state, packed coordinate). The returned
+    mask marks points that failed a check; their values must not be used.
+    """
+    rows, integrated, selected = _output_rows(
+        layout, options["output"], options["output_indices"], options["integral_weights"]
+    )
+    keep, sinks, (points, m) = stack.keep, stack.sinks, (len(values), len(stack.keep))
+    A = np.zeros((points, m, m))
+    mask, row, column = stack.active
+    A[:, row, column] = values[:, mask]
+    B = np.zeros((points, len(sinks), m))
+    mask, row, column = stack.feed
+    B[:, row, column] = values[:, mask]
+    w, V = np.linalg.eig(A)
+    w, V = w.astype(complex), V.astype(complex)
+    negative = w.imag < 0
+    # Same real eigenbasis as _factor: Re and Im of one vector per conjugate pair.
+    R = np.where(negative[:, None, :], -V.imag, V.real)
+    X = packed[:, :, keep].transpose(0, 2, 1)
+    identity = np.broadcast_to(np.eye(m), A.shape)
+    solved = np.linalg.solve(R, np.concatenate((identity, X), axis=2))
+    inverse, C = solved[:, :, :m], solved[:, :, m:]
+
+    def norm(a: np.ndarray, axis: int) -> np.ndarray:
+        return abs(a).sum(axis=axis).max(axis=1)
+
+    rcond = 1 / (norm(R, 1) * norm(inverse, 1))
+    probes = np.random.default_rng(0).choice([-1.0, 1.0], size=(m, min(8, m)))
+    projected = V @ probes
+    residual = norm(A @ projected - (V * w[:, None, :]) @ probes, 2) / np.maximum(
+        1.0, norm(A, 2) * norm(projected, 2)
+    )
+    paired = np.zeros(w.shape, bool)
+    paired[:, 1:] = (w[:, 1:] == w[:, :-1].conj()) & (w[:, :-1].imag > 0)
+    failed = ~((rcond >= 1e-12) & (residual <= 1e-10) & np.all(paired == negative, axis=1))
+    failed |= (w.imag > 0).sum(axis=1) != negative.sum(axis=1)
+
+    following = np.zeros_like(C)
+    following[:, :-1] = C[:, 1:]
+    amplitude = np.where((w.imag > 0)[..., None], C - 1j * following, C)
+    amplitude[negative] = 0
+
+    def evolve(basis: np.ndarray, order: int) -> np.ndarray:
+        modes = amplitude[:, :, :, None] * _phi(w, dt, order)[:, :, None, :]
+        shape = modes.shape
+        modes = modes.reshape(points, m, -1)
+        result = basis.real @ modes.real - basis.imag @ modes.imag
+        return result.reshape(points, -1, *shape[2:]).transpose(0, 2, 3, 1)
+
+    initial_sinks = packed[:, :, sinks]
+    if options["output"] == "full":
+        out = np.zeros((points, packed.shape[1], len(dt), layout.packed_len))
+        out[..., keep] = evolve(V, 0)
+        if len(sinks):
+            out[..., sinks] = evolve(B @ V, 1) + initial_sinks[:, :, None, :]
+    else:
+        order = int(integrated)
+        out = evolve(rows[:, keep] @ V, order)
+        if len(sinks):
+            out += evolve(rows[:, sinks] @ (B @ V), order + 1)
+            constant = initial_sinks @ rows[:, sinks].T
+            out += constant[:, :, None, :] * (dt[:, None] if integrated else 1)
+        if selected:
+            out = out[..., 0::2] + 1j * out[..., 1::2]
+    return out, rcond, residual, failed, selected
+
+
+def _work_many(extractor: _StaticLiouvillian, items: Sequence[tuple[Any, ...]]) -> list[Any]:
+    """Solve several parameter points, stacking the small ones by structure."""
+    results: list[Any] = [None] * len(items)
+    if len(items) > 1 and not items[0][-1]:
+        start = time.perf_counter()
+        layout = extractor.layout
+        stacks: dict[tuple[Any, ...], _Stack | None] = {}
+        supports: dict[int, bytes] = {}
+        for k, (parameters, packed, _, times, _) in enumerate(items):
+            rows, cols, values = map(np.asarray, extractor.triplets(parameters))
+            if not np.all(np.isfinite(values)):
+                continue  # reported by the single-point path
+            nonzero = values != 0
+            if id(packed) not in supports:
+                supports[id(packed)] = np.any(packed != 0, axis=0).tobytes()
+            key = (
+                rows.tobytes(),
+                cols.tobytes(),
+                nonzero.tobytes(),
+                len(packed),
+                supports[id(packed)],
+            )
+            if key not in stacks:
+                stacks[key] = _new_stack(layout, rows, cols, nonzero, packed, len(times))
+                if stacks[key] is None and len(stacks) == 1:
+                    break  # large systems: do not extract every generator twice
+            stack = stacks[key]
+            if stack is not None:
+                stack.points.append(k)
+                stack.values.append(values)
+        extraction = (time.perf_counter() - start) / len(items)
+        for stack in stacks.values():
+            if stack is None:
+                continue
+            m = len(stack.keep)
+            _, packed, options, times, _ = items[stack.points[0]]
+            per_point = 16 * m * max(m, len(packed) * len(times))
+            size = max(1, _STACK_BYTES // per_point)
+            for lo in range(0, len(stack.points), size):
+                chunk = stack.points[lo : lo + size]
+                start = time.perf_counter()
+                try:
+                    values, rcond, residual, failed, selected = _solve_stack(
+                        layout,
+                        stack,
+                        np.stack(stack.values[lo : lo + size]),
+                        np.stack([items[k][1] for k in chunk]),
+                        options,
+                        np.asarray(times, float) - options["t0"],
+                    )
+                except np.linalg.LinAlgError:
+                    continue  # the single-point path identifies the failing point
+                seconds = (time.perf_counter() - start) / len(chunk)
+                for i, k in enumerate(chunk):
+                    if failed[i]:
+                        continue
+                    stats = dict(
+                        active_dimension=m,
+                        packed_dimension=layout.packed_len,
+                        sink_count=len(stack.sinks),
+                        reciprocal_condition=float(rcond[i]),
+                        eigenbasis_residual=float(residual[i]),
+                        residual_probe_count=min(8, m),
+                        factorization_seconds=seconds,
+                        parameter_bind_extract_seconds=extraction,
+                        projection_seconds=0.0,
+                        worker_total_seconds=seconds + extraction,
+                        stacked_points=len(chunk),
+                    )
+                    results[k] = values[i], stats, selected
+    for k, item in enumerate(items):
+        if results[k] is None:
+            results[k] = _work(extractor, *item)
+    return results
+
+
+def _worker_task(items: Sequence[tuple[Any, ...]]) -> list[Any]:
     assert _WORKER_EXTRACTOR is not None
-    return _work(_WORKER_EXTRACTOR, *args)
+    return _work_many(_WORKER_EXTRACTOR, items)
 
 
 def _sample_times(
@@ -885,6 +1099,14 @@ def _solve_dense_batch(
     workers = min(workers, len(work)) if parallel else 1
     if dense_session is not None:
         workers = dense_session.workers
+    # Several points per task: small systems are solved as stacks, and process
+    # communication is paid once per task. CUDA projection batches single points.
+    task_points = _MAX_TASK_POINTS
+    if evolution_device == "cuda":
+        task_points = 1
+    elif workers > 1 or dense_session is not None:
+        task_points = min(task_points, max(1, len(work) // (8 * workers)))
+    tasks = [work[k : k + task_points] for k in range(0, len(work), task_points)]
     pool_reused = False
     values: np.ndarray | None = None
     stats_list = []
@@ -943,8 +1165,10 @@ def _solve_dense_batch(
             extractor = _StaticLiouvillian(payload, execution_mode, prepared.rust_plan)
             startup_seconds = time.perf_counter() - startup_start
             compute_start = time.perf_counter()
-            for indices, args in work:
-                accept(indices, _work(extractor, *args))
+            for task in tasks:
+                results = _work_many(extractor, [args for _, args in task])
+                for (indices, _), result in zip(task, results, strict=True):
+                    accept(indices, result)
             flush()
             steady_seconds = time.perf_counter() - compute_start
         else:
@@ -979,19 +1203,23 @@ def _solve_dense_batch(
                     startup_seconds = None
                 compute_start = time.perf_counter()
                 # Bound queued tasks/results as well as GPU batches.
-                iterator = iter(work)
+                iterator = iter(tasks)
                 futures = {}
-                for _ in range(min(len(work), workers * 2)):
-                    indices, args = next(iterator)
-                    futures[pool.submit(_worker_task, *args)] = indices
+
+                def submit(task: Any) -> None:
+                    futures[pool.submit(_worker_task, [args for _, args in task])] = task
+
+                for _ in range(min(len(tasks), workers * 2)):
+                    submit(next(iterator))
                 try:
                     while futures:
                         future = next(as_completed(futures))
-                        accept(futures.pop(future), future.result())
-                        next_item = next(iterator, None)
-                        if next_item is not None:
-                            indices, args = next_item
-                            futures[pool.submit(_worker_task, *args)] = indices
+                        task = futures.pop(future)
+                        for (indices, _), result in zip(task, future.result(), strict=True):
+                            accept(indices, result)
+                        next_task = next(iterator, None)
+                        if next_task is not None:
+                            submit(next_task)
                 finally:
                     for future in futures:
                         future.cancel()

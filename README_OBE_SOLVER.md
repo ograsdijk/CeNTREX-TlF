@@ -344,6 +344,13 @@ scans can overlap early work with later worker startup. Without this profiling
 option, parallel startup/steady-state fields are `None`; total time and per-point
 stage timings are still available with `collect_stats=True`.
 
+Scans send several parameter points to a worker at a time. On the CPU, points with the same
+sparsity pattern and at most 96 active coordinates are solved together as stacked matrices, with
+the same conditioning and residual checks as single points; a point that fails a check is solved
+again on its own. Their entries in `factorizations` contain `stacked_points`, with times averaged
+over the stack. An 11-level scan of 40,401 points went from 20.7 to 2.1 s this way (`dopri5`:
+1.0 s). Larger systems are unchanged, because matrix work dominates there.
+
 ### Reusing Process Workers Across Calls
 
 `DenseLindbladSession` keeps process workers and their native evaluators alive for

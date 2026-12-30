@@ -408,10 +408,12 @@ Capabilities that already exist — check here before building something new.
   to ~2 ns by stability (coherences oscillating at the detuning plus the B-state
   splittings), whatever the tolerance: `dopri5` takes ~46 000 steps per trajectory at
   `reltol=1e-7` and at `1e-4` alike.
-- `dense_eig` is not always faster. On an 11-level system with 40 401 grid points it took
-  43 s against a few seconds for `dopri5`, whose steps are cheap there
-  (`examples/lindblad/r0_f2_batch_grid_scan.ipynb`). It pays off with more levels or a wide
-  detuning range.
+- `dense_eig` is not always faster. Its cost does not depend on the interaction time, while
+  `dopri5` takes proportionally more steps. Measured with `parallel=True`, `dopri5` against
+  `dense_eig`: 17 levels, 5000 points, 1.7 vs 2.3 s for 20 µs and 8.3 vs 2.3 s for 109 µs;
+  29 levels, 380 points, 2.8 vs 4.4 s and 14 vs 2.7 s; 38 levels, 200 points, 1.6 vs 6.3 s and
+  8.6 vs 6.3 s. Use `dopri5` for short interactions and for small scans of small systems
+  (17 levels, 380 points, 20 µs: 0.13 s against 0.28 s for `dense_eig` with `parallel=False`).
 - **Check the tolerance when polarizations switch.** With square-wave microwave switching
   (rotational cooling, 200 µs) `reltol=1e-3` left 0.55% of the population outside J=0 where the
   converged answer is 0.17%. `reltol=1e-6, abstol=1e-8` is within 1.3e-5 at 4x the solve time.

@@ -11,6 +11,9 @@
   chunk statistics report what was used.
 - A CUDA session with density reduction keeps its workspace when new initial states stay inside
   the reachable set.
+- `solver="dense_eig"` solves small systems (at most 96 active coordinates) in stacks and sends
+  several points to a worker at a time. An 11-level scan of 40,401 points went from 20.7 to
+  2.1 s, with results equal to rounding. Larger systems are unchanged.
 
 ## 0.4.3
 
