@@ -124,3 +124,6 @@ benchmarks/rc_propagation_results/pytest_tmp/
 benchmarks/.venv-gpu-bench/
 benchmarks/.cupy_cache/
 benchmarks/.pytesttemp/
+
+# Rust debug symbols
+*.pdb
