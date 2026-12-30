@@ -79,4 +79,6 @@ q = lb.grid_scan(
     parallel=False,
 )
 np.testing.assert_allclose(q.values[0].reshape(-1), r.packed_y[-1, :6], atol=1e-8)
+# The slower Python path would give the same numbers, so check which one ran.
+assert q.solver_stats["backend"] == "rust"
 print(sys.version.split()[0], meta.version("centrex-tlf"), native.__file__, "passed")

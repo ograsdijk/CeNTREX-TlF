@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.4
+
+Faster `dense_eig` scans, OBE builds and CUDA solves. The physics and constants are unchanged.
 
 ### Performance
 
