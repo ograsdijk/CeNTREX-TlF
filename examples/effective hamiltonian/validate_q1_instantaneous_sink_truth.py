@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -85,6 +86,7 @@ def interpolate_scalar(grid: np.ndarray, values: np.ndarray, value: float) -> fl
 
 def build_candidate_model(field_points_vcm: Sequence[float] | np.ndarray = PATCH_POINTS_VCM):
     return prepare_lindblad_safe_compact_interpolated_model(
+        field_points=field_points_vcm,
         transition=transitions.Q1_F1_1o2_F0,
         optical_polarization=couplings.polarization_Z,
         magnetic_field=B_FIELD,
@@ -94,6 +96,7 @@ def build_candidate_model(field_points_vcm: Sequence[float] | np.ndarray = PATCH
 
 def build_instantaneous_model(reference_fields_vcm: np.ndarray):
     return prepare_instantaneous_interpolated_effective_model(
+        field_points=reference_fields_vcm,
         transition=transitions.Q1_F1_1o2_F0,
         optical_polarization=couplings.polarization_Z,
         magnetic_field=B_FIELD,
