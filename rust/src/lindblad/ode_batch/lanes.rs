@@ -1,11 +1,14 @@
-//! Adaptive batches with interleaved initial conditions and one common drive.
+//! Adaptive batches of interleaved trajectories with one common off-diagonal drive.
 use super::*;
 use crate::lindblad::rhs::lanes::Group;
 use crate::lindblad::rhs::reduced::Blocks;
+use crate::lindblad::rhs::DensityReduction;
 use crate::ode::output::OdeOutput;
 
 pub(super) struct Batch<'a> {
     pub reduce: bool,
+    pub slots: &'a [usize],
+    pub parameters: Option<&'a [Complex64]>,
     pub plan: &'a PreparedLindbladPlan,
     pub solver: OdeSolver,
     pub y0_batch: &'a [f64],
@@ -60,13 +63,87 @@ impl<const L: usize> OdeOutput for LaneOutput<'_, L> {
     }
 }
 
+fn compare(a: &[Complex64], b: &[Complex64], columns: &[usize]) -> std::cmp::Ordering {
+    columns
+        .iter()
+        .map(|&k| {
+            a[k].re
+                .total_cmp(&b[k].re)
+                .then(a[k].im.total_cmp(&b[k].im))
+        })
+        .find(|o| o.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal)
+}
+
 impl Batch<'_> {
+    fn parameter_row(&self, row: usize) -> &[Complex64] {
+        let width = self.slots.len();
+        &self.parameters.unwrap_or(&[])[row * width..(row + 1) * width]
+    }
+
+    /// Whether four-lane groups are expected to beat independent stepping.
+    /// Benchmarks show losses with the full density, with fewer groups than
+    /// workers, and with mostly padded groups.
+    pub(super) fn worth_grouping(&self, reduction: DensityReduction) -> bool {
+        if reduction == DensityReduction::Off || !self.plan.cpu_kernel.is_avx2_fma() {
+            return false;
+        }
+        let workers = match (self.parallel, self.threads) {
+            (false, _) => 1,
+            (true, Some(n)) => n,
+            (true, None) => rayon::current_num_threads(),
+        };
+        // Cheap bound first: small batches skip the structural checks.
+        if self.trajectory_count < 4 * workers {
+            return false;
+        }
+        let Ok(groups) = self.groups::<4>() else {
+            return false;
+        };
+        if groups.len() < workers || self.trajectory_count < 3 * groups.len() {
+            return false;
+        }
+        Blocks::new(self.plan, reduction == DensityReduction::Auto).is_some_and(|b| {
+            self.y0_batch
+                .chunks_exact(self.plan.layout.packed_len())
+                .all(|y| b.supports(y))
+        })
+    }
+
+    /// Rows integrated together. With parameters, groups hold rows that share
+    /// every off-diagonal parameter, ordered by the diagonal ones so that
+    /// neighbouring detunings share a step.
+    fn groups<const L: usize>(&self) -> Result<Vec<Vec<usize>>, String> {
+        let mut order: Vec<usize> = (0..self.trajectory_count).collect();
+        if self.parameters.is_none() || self.slots.is_empty() {
+            return Ok(order.chunks(L).map(<[usize]>::to_vec).collect());
+        }
+        let plan = self.plan;
+        let (diagonal, shared): (Vec<usize>, Vec<usize>) = (0..self.slots.len()).partition(|&k| {
+            plan.hamiltonian_plan
+                .diagonal_coefficients(&plan.parameter_graph, &self.slots[k..=k])
+                .is_some()
+        });
+        let row = |i: usize| self.parameter_row(i);
+        order.sort_by(|&a, &b| {
+            compare(row(a), row(b), &shared).then_with(|| compare(row(a), row(b), &diagonal))
+        });
+        let groups: Vec<Vec<usize>> = order
+            .chunk_by(|&a, &b| compare(row(a), row(b), &shared).is_eq())
+            .flat_map(|rows| rows.chunks(L).map(<[usize]>::to_vec))
+            .collect();
+        if groups.len() == self.trajectory_count && self.trajectory_count > 1 {
+            return Err("simd_lanes found no trajectories to group: rows must share every parameter that changes an off-diagonal Hamiltonian element".into());
+        }
+        Ok(groups)
+    }
+
     fn group<const L: usize>(
         &self,
-        start: usize,
+        members: &[usize],
         blocks: Option<&Blocks>,
     ) -> Result<(Vec<ConcreteOutput>, OdeStats), String> {
-        let active = (self.trajectory_count - start).min(L);
+        let active = members.len();
         let dim = self.plan.layout.packed_len();
         // An observable gets its own integral coordinate per lane. These coordinates
         // are excluded from the adaptive controller, as for an independent solve.
@@ -76,13 +153,17 @@ impl Batch<'_> {
             _ => None,
         };
         let mut rhs = Group::<L>::new(blocks, self.plan, weights)?;
+        // Duplicate the last real row in unused lanes so the maximum error is unchanged.
+        let rows: [usize; L] = std::array::from_fn(|lane| members[lane.min(active - 1)]);
+        if self.parameters.is_some() {
+            rhs.set_parameters(self.slots, rows.map(|row| self.parameter_row(row)))?;
+        }
         let mut y = vec![0.; rhs.dim()];
         for lane in 0..L {
-            // Duplicate the last real state in unused lanes so the maximum error is unchanged.
             let row = if self.y0_batch.len() == dim {
                 0
             } else {
-                start + lane.min(active - 1)
+                rows[lane]
             };
             let src = &self.y0_batch[row * dim..(row + 1) * dim];
             if let Some(b) = blocks {
@@ -135,9 +216,10 @@ impl Batch<'_> {
         } else {
             None
         };
-        let count = self.trajectory_count.div_ceil(L);
+        let members = self.groups::<L>()?;
+        let count = members.len();
         let run = |index: usize| {
-            self.group::<L>(index * L, blocks.as_ref())
+            self.group::<L>(&members[index], blocks.as_ref())
                 .map_err(|e| format!("SIMD group {index}: {e}"))
         };
         let groups = if !self.parallel || self.threads == Some(1) {
@@ -155,15 +237,16 @@ impl Batch<'_> {
                 compute()?
             }
         };
-        let mut results = Vec::with_capacity(self.trajectory_count);
-        for (rows, mut stats) in groups {
+        let mut results: Vec<_> = (0..self.trajectory_count).map(|_| None).collect();
+        for (rows, (outputs, mut stats)) in members.iter().zip(groups) {
             // Count steps and RHS evaluations once per group.
-            for row in rows {
-                results.push(Ok((row.finish(), std::mem::take(&mut stats))));
+            stats.simd_groups = 1;
+            for (&row, output) in rows.iter().zip(outputs) {
+                results[row] = Some(Ok((output.finish(), std::mem::take(&mut stats))));
             }
         }
         collect_batch_results(
-            results,
+            results.into_iter().flatten().collect(),
             self.trajectory_count,
             self.output.is_complex(),
             false,

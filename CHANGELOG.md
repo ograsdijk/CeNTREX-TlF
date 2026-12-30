@@ -28,6 +28,10 @@ unchanged.
 
 ### Performance
 
+- `simd_lanes` now also groups detuning scans on the CPU, in `parameter_scan`,
+  `grid_scan` and `parameter_batch`. Off by default. With four lanes and
+  `density_reduction="on"` it was 1.2 to 1.5x faster on 17 to 38 levels.
+  `simd_lanes="auto"` groups only when that is expected to be faster.
 - Add `CudaSolverOptions(coupling_precision="single")`, off by default. It
   evaluates the laser and microwave coupling products of the coherences in
   FP32 and keeps everything else in FP64. On an RTX 5070 Ti it was 1.5 to 2.5x

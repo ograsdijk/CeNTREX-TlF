@@ -419,6 +419,11 @@ Capabilities that already exist — check here before building something new.
   (`grid_scan(..., rho0=None, rho0_batch=...)`): one parameter point takes 0.04 s for 1
   or for 1000 initial states and 0.8 s for 20 000. A parameter point costs 15–35 ms
   depending on how much of the level structure the initial states populate.
+- For CPU `dopri5`/`tsit5` detuning or initial-state scans, `simd_lanes="auto"` groups four
+  rows at a time when that should be faster (1.1-1.5x with at least `4 * threads` rows) and
+  otherwise steps independently. `metadata["simd_lanes"]` records the choice. Default is 1.
+  When setting `simd_lanes=4` by hand, also set `density_reduction="on"`; without it grouped
+  solves run at about half speed.
 - Keep `dopri5` for anything time-dependent, for terminal events and for sampled
   quadrature; `dense_eig` rejects those. An implicit (Radau) solver was investigated
   for that case and is not worth building: on multipass Gaussian profiles with

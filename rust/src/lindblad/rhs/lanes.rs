@@ -1,10 +1,24 @@
-//! Shared-Hamiltonian RHS with the trajectory index contiguous in memory.
+//! RHS with the trajectory index contiguous in memory. The off-diagonal
+//! Hamiltonian is shared; diagonal energies may differ between lanes.
 use super::reduced::{Blocks, Edge, Pair};
 use super::{prepare_sparse_hamiltonian, PreparedLindbladPlan, RhsWorkspace};
 use crate::ode::OdeRhs;
 use num_complex::Complex64;
 
+/// Diagonal energies of each lane relative to the first.
+struct Shifts<'a, const L: usize> {
+    slots: &'a [usize],
+    rows: [&'a [Complex64]; L],
+    coefficients: Vec<usize>,
+    time_dependent: bool,
+    valid: bool,
+    workspace: RhsWorkspace,
+    energies: Vec<f64>,
+}
+
 pub(crate) struct Group<'a, const L: usize> {
+    shifts: Option<Shifts<'a, L>>,
+    shift: Vec<[f64; L]>,
     blocks: Option<&'a Blocks>,
     plan: &'a PreparedLindbladPlan,
     workspace: RhsWorkspace,
@@ -35,6 +49,8 @@ impl<'a, const L: usize> Group<'a, L> {
         });
         let zero = vec![[0.; L]; scratch];
         Ok(Self {
+            shifts: None,
+            shift: vec![[0.; L]; plan.layout.n],
             blocks,
             plan,
             workspace: RhsWorkspace::new(plan),
@@ -46,10 +62,81 @@ impl<'a, const L: usize> Group<'a, L> {
         })
     }
 
+    /// Set the parameters of every lane. Lanes may differ only in parameters
+    /// that reach the Hamiltonian diagonal.
+    pub(crate) fn set_parameters(
+        &mut self,
+        slots: &'a [usize],
+        rows: [&'a [Complex64]; L],
+    ) -> Result<(), String> {
+        self.workspace
+            .set_scalar_parameter_overrides(slots, rows[0])?;
+        let varying: Vec<usize> = (0..slots.len())
+            .filter(|&k| rows.iter().any(|r| r[k] != rows[0][k]))
+            .map(|k| slots[k])
+            .collect();
+        if varying.is_empty() {
+            return Ok(());
+        }
+        let coefficients = self
+            .plan
+            .hamiltonian_plan
+            .diagonal_coefficients(&self.plan.parameter_graph, &varying)
+            .ok_or("SIMD lanes differ in an off-diagonal Hamiltonian parameter")?;
+        let time_dependent = coefficients
+            .iter()
+            .any(|&k| self.plan.dynamic_hamiltonian_coefficients[k]);
+        self.shifts = Some(Shifts {
+            slots,
+            rows,
+            coefficients,
+            time_dependent,
+            valid: false,
+            workspace: RhsWorkspace::new(self.plan),
+            energies: vec![0.; self.plan.layout.n],
+        });
+        Ok(())
+    }
+
+    fn update_shifts(&mut self, t: f64) -> Result<(), String> {
+        let Some(s) = &mut self.shifts else {
+            return Ok(());
+        };
+        if s.valid && !s.time_dependent {
+            return Ok(());
+        }
+        for lane in 0..L {
+            let w = &mut s.workspace;
+            w.set_scalar_parameter_overrides(s.slots, s.rows[lane])?;
+            w.evaluate_parameter_graph(self.plan, t)?;
+            s.energies.fill(0.);
+            self.plan.hamiltonian_plan.add_diagonal(
+                &s.coefficients,
+                &w.parameter_values,
+                t,
+                &mut w.eval_stack,
+                &mut w.scalar_stack,
+                &mut s.energies,
+            )?;
+            for (shift, &energy) in self.shift.iter_mut().zip(&s.energies) {
+                shift[lane] = energy;
+            }
+        }
+        for shift in &mut self.shift {
+            let first = shift[0];
+            for v in shift {
+                *v -= first;
+            }
+        }
+        s.valid = true;
+        Ok(())
+    }
+
     #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,fma"))]
-    unsafe fn apply(&mut self, y: &[[f64; L]], out: &mut [[f64; L]]) {
+    unsafe fn apply<const SHIFTED: bool>(&mut self, y: &[[f64; L]], out: &mut [[f64; L]]) {
         let plan = self.plan;
         let workspace = &self.workspace;
+        let shift = &self.shift;
         let n = plan.layout.n;
         let p = &plan.hamiltonian_sparse_pattern;
         let (rho_re, rho_im, product_re, product_im) = (
@@ -63,6 +150,14 @@ impl<'a, const L: usize> Group<'a, L> {
             // remain global so transfers between blocks need no remapping.
             let diag =
                 |i| workspace.hamiltonian_upper[workspace.upper_layout.index_unchecked(i, i)].re;
+            let split = |i: usize, j: usize| -> [f64; L] {
+                let d = diag(i) - diag(j);
+                if SHIFTED {
+                    std::array::from_fn(|l| d + (shift[i][l] - shift[j][l]))
+                } else {
+                    [d; L]
+                }
+            };
             for bl in &blocks.groups {
                 let m = bl.ids.len();
                 for (r, &i) in bl.ids.iter().enumerate() {
@@ -124,13 +219,15 @@ impl<'a, const L: usize> Group<'a, L> {
                     offset: k,
                 } in &bl.pairs
                 {
-                    let d = diag(i) - diag(j);
+                    let d = split(i, j);
                     let g = 0.5 * (plan.source_decay_rates[i] + plan.source_decay_rates[j]);
                     for l in 0..L {
-                        out[k][l] =
-                            d * y[k + 1][l] + product_im[ij][l] + product_im[ji][l] - g * y[k][l];
-                        out[k + 1][l] =
-                            product_re[ji][l] - product_re[ij][l] - d * y[k][l] - g * y[k + 1][l];
+                        out[k][l] = d[l] * y[k + 1][l] + product_im[ij][l] + product_im[ji][l]
+                            - g * y[k][l];
+                        out[k + 1][l] = product_re[ji][l]
+                            - product_re[ij][l]
+                            - d[l] * y[k][l]
+                            - g * y[k + 1][l];
                     }
                 }
             }
@@ -175,6 +272,14 @@ impl<'a, const L: usize> Group<'a, L> {
             // Fold in diagonal energies and decay while packing -i[H, rho].
             let diag =
                 |i| workspace.hamiltonian_upper[workspace.upper_layout.index_unchecked(i, i)].re;
+            let split = |i: usize, j: usize| -> [f64; L] {
+                let d = diag(i) - diag(j);
+                if SHIFTED {
+                    std::array::from_fn(|l| d + (shift[i][l] - shift[j][l]))
+                } else {
+                    [d; L]
+                }
+            };
             cursor = n;
             for i in 0..n {
                 let rate = plan.source_decay_rates[i];
@@ -187,16 +292,16 @@ impl<'a, const L: usize> Group<'a, L> {
                     }
                 }
                 for j in i + 1..n {
-                    let d = diag(i) - diag(j);
+                    let d = split(i, j);
                     let g = 0.5 * (rate + plan.source_decay_rates[j]);
                     for l in 0..L {
-                        out[cursor][l] = d * y[cursor + 1][l]
+                        out[cursor][l] = d[l] * y[cursor + 1][l]
                             + product_im[i * n + j][l]
                             + product_im[j * n + i][l]
                             - g * y[cursor][l];
                         out[cursor + 1][l] = product_re[j * n + i][l]
                             - product_re[i * n + j][l]
-                            - d * y[cursor][l]
+                            - d[l] * y[cursor][l]
                             - g * y[cursor + 1][l];
                     }
                     cursor += 2;
@@ -226,9 +331,15 @@ impl<const L: usize> OdeRhs for Group<'_, L> {
     }
     fn eval(&mut self, t: f64, y: &[f64], out: &mut [f64]) -> Result<(), String> {
         prepare_sparse_hamiltonian(self.plan, t, &mut self.workspace, None)?;
+        self.update_shifts(t)?;
+        let (y, out) = (y.as_chunks::<L>().0, out.as_chunks_mut::<L>().0);
         // SAFETY: new requires the plan's runtime-validated AVX2/FMA kernel.
         unsafe {
-            self.apply(y.as_chunks::<L>().0, out.as_chunks_mut::<L>().0);
+            if self.shifts.is_some() {
+                self.apply::<true>(y, out);
+            } else {
+                self.apply::<false>(y, out);
+            }
         }
         Ok(())
     }

@@ -998,7 +998,7 @@ final_populations = batch.values  # shape: (n_trajectories, n_states)
 ### Optional SIMD across initial states
 
 For a common Hamiltonian, `solve_lindblad_batch` and `initial_condition_scan`
-accept `simd_lanes=1` (default, independent stepping), `2`, `4` or `8`.
+accept `simd_lanes=1` (default, independent stepping), `2`, `4`, `8` or `"auto"`.
 For example, to run 32 initial states as eight groups of four, use
 
 ```python
@@ -1012,8 +1012,7 @@ batch = solve_lindblad_batch(
 Leave `execution_mode` at its default. Grouping requires the structured CPU
 mode, a plan resolving to `avx2_fma`, and `dopri5` or `tsit5`. It supports
 the usual batch outputs, including selected coherences and integrals.
-Per-row parameter overrides, parameter grids and stop events are unsupported.
-There is no per-system compilation.
+Stop events are unsupported. There is no per-system compilation.
 
 Each worker integrates one group at a time. A group shares a step size based
 on the largest normalized RMS error among its members. Expect numerical
@@ -1022,6 +1021,57 @@ trajectories together when practical. A partial last group repeats its final
 state internally and returns only the requested rows, in input order.
 `result.metadata` records `simd_lanes` and `simd_groups` for grouped solves.
 Step and RHS counters count group operations once per group.
+
+Detuning scans can be grouped too, through `parameter_scan`, `grid_scan` or
+`parameter_batch`:
+
+```python
+result = grid_scan(
+    prepared, rho0, t_span, scan={"rabi": rabis, "detuning": detunings},
+    simd_lanes=4, density_reduction="on",
+)
+```
+
+Rows join a group when they differ only in parameters that act on the
+Hamiltonian diagonal, such as laser detunings. Rows with different Rabi rates,
+polarizations or other off-diagonal parameters go into separate groups. Within
+a group, rows are sorted by detuning so that neighbours share a step. Results
+keep the input order. A scan where no two rows can be grouped raises an error.
+
+Measured against independent stepping, with four lanes, `density_reduction="on"`
+and 1 MHz spacing, on Q(1), P(2) and R(2) with 17, 29 and 38 levels: 1.35-1.48x
+faster on one thread and 1.18-1.48x on eight threads with 128-256 rows. Errors
+against a much tighter solve were the same as for independent stepping.
+
+`simd_lanes="auto"` makes the choice for you:
+
+```python
+result = grid_scan(prepared, rho0, t_span, scan=scan, simd_lanes="auto")
+result.metadata["simd_lanes"]  # 4 if grouped, 1 if not
+```
+
+It uses four lanes with density reduction when all of these hold, and steps
+independently otherwise:
+
+- There are at least four rows and one group per thread, and groups average at
+  least three rows. A `threads` value of `None` counts every thread in the pool.
+- `density_reduction` is not `"off"`. With `"auto"`, at least half of the
+  density must be omissible, the same rule as for independent stepping.
+- Every initial state is compatible with that reduction.
+- The solve is one that supports grouping: `dopri5` or `tsit5`, the default
+  execution mode, an AVX2/FMA CPU and no stop event.
+
+In 22 timed cases on the same three systems and 1, 8 or 16 threads, the 19
+grouped ones ran 1.08-1.49x faster. The rest stayed independent. Grouped results differ from independent ones
+within solver accuracy. The default stays `simd_lanes=1`.
+
+Two settings make explicit grouping slower instead:
+
+- Leaving `density_reduction` at `"auto"`, which evolves the full density in
+  grouped solves. These systems then ran at about half the speed of independent
+  stepping.
+- Fewer than about `4 * threads` rows. With 8 rows on 8 threads, the four-lane
+  groups took 1.5-2x as long. Eight lanes gave no gain over four.
 
 To reduce the density coordinates inside each group, add
 `density_reduction="on"` to the batch call above. This works for 2, 4 or

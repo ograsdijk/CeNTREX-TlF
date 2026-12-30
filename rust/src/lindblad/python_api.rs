@@ -834,6 +834,7 @@ pub fn solve_lindblad_batch_ode_py<'py>(
     d.set_item("rejected_steps", result.stats.rejected_steps)?;
     d.set_item("rhs_calls", result.stats.rhs_calls)?;
     d.set_item("reduced_trajectories", result.stats.reduced_trajectories)?;
+    d.set_item("simd_groups", result.stats.simd_groups)?;
     let event_count = result
         .event_triggered
         .iter()

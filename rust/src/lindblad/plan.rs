@@ -253,6 +253,86 @@ impl HamiltonianPlan {
         Ok(())
     }
 
+    /// Coefficients reached by any of `slots`, directly or through compound
+    /// parameters. None unless all of them act only on the diagonal.
+    pub fn diagonal_coefficients(
+        &self,
+        graph: &ParameterGraph,
+        slots: &[usize],
+    ) -> Option<Vec<usize>> {
+        if self.kind != HamiltonianKind::Decomposed {
+            return None;
+        }
+        let mut reached = vec![false; graph.slot_names.len()];
+        for &slot in slots {
+            *reached.get_mut(slot)? = true;
+        }
+        let uses = |e: &CompiledExpression, reached: &[bool]| {
+            e.instructions
+                .iter()
+                .any(|i| i.op == InstructionOp::Slot && reached[i.index])
+        };
+        for compound in &graph.compounds {
+            if uses(&compound.expression, &reached) {
+                reached[compound.slot] = true;
+            }
+        }
+        let mut found = Vec::new();
+        for (index, c) in self.coefficients.iter().enumerate() {
+            if !uses(&c.expression, &reached) {
+                continue;
+            }
+            let diagonal = c.basis_terms.iter().all(|t| t.i == t.j)
+                && c.basis_row_segments
+                    .iter()
+                    .all(|s| s.start_col == s.row && s.values.len() <= 1);
+            if !diagonal {
+                return None;
+            }
+            found.push(index);
+        }
+        Some(found)
+    }
+
+    /// Add the contribution of diagonal-only `coefficients` to `out`.
+    pub fn add_diagonal(
+        &self,
+        coefficients: &[usize],
+        parameter_values: &[RuntimeValue],
+        t: f64,
+        eval_stack: &mut Vec<RuntimeValue>,
+        scalar_stack: &mut Vec<Complex64>,
+        out: &mut [f64],
+    ) -> Result<(), String> {
+        for &index in coefficients {
+            let c = &self.coefficients[index];
+            let value = if c.expression.scalar_only {
+                eval_scalar_expression_into(&c.expression, parameter_values, t, &[], scalar_stack)?
+            } else {
+                scalar_value(eval_expression_into(
+                    &c.expression,
+                    parameter_values,
+                    t,
+                    &[],
+                    eval_stack,
+                )?)?
+            };
+            // Row segments, when present, replace the term list.
+            if c.basis_row_segments.is_empty() {
+                for term in &c.basis_terms {
+                    out[term.i] += (value * term.value).re;
+                }
+            } else {
+                for segment in &c.basis_row_segments {
+                    for &v in &segment.values {
+                        out[segment.row] += (value * v).re;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn coefficient_value(
         &self,
         index: usize,

@@ -59,8 +59,8 @@ batch = lindblad.solve_lindblad_batch(
 )
 ```
 
-Each group shares a step size. Leave grouping off for per-row parameter
-overrides or stop events. The [solver guide](README_OBE_SOLVER.md#optional-simd-across-initial-states)
+Each group shares a step size. Detuning scans can be grouped the same way with
+`simd_lanes="auto"`, which groups only when that should be faster. The [solver guide](README_OBE_SOLVER.md#optional-simd-across-initial-states)
 covers lane selection and [CPU kernel choices](README_OBE_SOLVER.md#packed-dsu-cpu-kernels).
 All eight D/S/U combinations and `execution_mode="expanded_sparse"` remain available.
 

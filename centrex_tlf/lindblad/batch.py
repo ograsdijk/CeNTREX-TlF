@@ -143,7 +143,7 @@ def solve_lindblad_batch(
     dense_output: bool = True,
     parallel: bool = True,
     threads: int | None = None,
-    simd_lanes: int = 1,
+    simd_lanes: int | str = 1,
     metadata: Mapping[str, Any] | None = None,
     stop_event: Any | None = None,
     evolution_device: str = "cpu",
@@ -171,8 +171,14 @@ def solve_lindblad_batch(
     not control accuracy. Additional density snapshots are in result metadata.
 
     With the default structured CPU mode and AVX2/FMA, set ``simd_lanes``
-    to 2, 4 or 8 to share an adaptive step across adjacent initial states.
-    Each group uses the worst per-trajectory RMS error and one Hamiltonian.
+    to 2, 4 or 8 to share an adaptive step across several trajectories.
+    Each group uses the worst per-trajectory RMS error. Rows of
+    ``parameter_batch`` are grouped when they differ only in parameters that
+    act on the Hamiltonian diagonal, such as laser detunings, and are sorted
+    by those parameters first. Results keep the input order.
+    ``simd_lanes="auto"`` uses four lanes with density reduction when that is
+    expected to be faster and steps independently otherwise.
+    ``result.metadata["simd_lanes"]`` records the choice.
     Statistics count group steps and group RHS calls. The default (1) steps
     trajectories independently. Larger groups reduce available parallelism.
 
@@ -201,12 +207,21 @@ def solve_lindblad_batch(
             if evolution_device == "cuda" or solver == "dense_eig"
             else DEFAULT_CPU_EXECUTION_MODE
         )
-    if (
+    auto_lanes = isinstance(simd_lanes, str) and simd_lanes == "auto"
+    if auto_lanes:
+        # The native value 0 decides per batch; unsupported solves stay independent.
+        simd_lanes = int(
+            evolution_device != "cpu"
+            or solver not in {"dopri5", "tsit5"}
+            or execution_mode != DEFAULT_CPU_EXECUTION_MODE
+            or stop_event is not None
+        )
+    elif (
         isinstance(simd_lanes, bool)
         or not isinstance(simd_lanes, int | np.integer)
         or simd_lanes not in (1, 2, 4, 8)
     ):
-        raise ValueError("simd_lanes must be 1, 2, 4 or 8")
+        raise ValueError("simd_lanes must be 'auto', 1, 2, 4 or 8")
     if simd_lanes != 1:
         if (
             evolution_device != "cpu"
@@ -216,8 +231,8 @@ def solve_lindblad_batch(
             raise ValueError(
                 "simd_lanes requires CPU dopri5 or tsit5 with the default structured mode"
             )
-        if parameter_batch is not None or parameter_slots is not None or stop_event is not None:
-            raise ValueError("simd_lanes requires shared parameters and no stop_event")
+        if stop_event is not None:
+            raise ValueError("simd_lanes does not support stop_event")
     if cuda_session is not None and (evolution_device != "cuda" or solver == "dense_eig"):
         raise ValueError("cuda_session applies only to CUDA ODE integration")
     if evolution_device == "cuda" and solver != "dense_eig":
@@ -442,9 +457,10 @@ def solve_lindblad_batch(
         values = values.reshape((trajectory_count, int(time_count), int(width)))
 
     result_metadata = {} if metadata is None else dict(metadata)
-    if simd_lanes != 1:
-        result_metadata["simd_lanes"] = int(simd_lanes)
-        result_metadata["simd_groups"] = (trajectory_count + int(simd_lanes) - 1) // int(simd_lanes)
+    if auto_lanes or simd_lanes != 1:
+        groups = int(solver_stats["simd_groups"])
+        result_metadata["simd_lanes"] = (4 if groups else 1) if auto_lanes else int(simd_lanes)
+        result_metadata["simd_groups"] = groups
     if event_spec is not None:
         result_metadata["event_triggered"] = np.asarray(
             solver_stats.get("event_triggered_by_trajectory", []),
@@ -517,6 +533,34 @@ def parameter_scan(
     )
 
 
+def _grouped_grid_scan(
+    prepared: PreparedLindbladProblem,
+    rho0: npt.NDArray[np.complex128] | npt.NDArray[np.float64],
+    t_span: Sequence[float],
+    scan: Mapping[ParameterSlot, Sequence[complex] | npt.NDArray[np.complexfloating]],
+    kwargs: dict[str, Any],
+) -> LindbladBatchResult:
+    slots = list(scan)
+    axes = [np.asarray(values, dtype=np.complex128).reshape(-1) for values in scan.values()]
+    if any(axis.size == 0 for axis in axes):
+        raise ValueError("scan axes must be non-empty")
+    if kwargs.get("rho0_batch") is not None:
+        raise ValueError("simd_lanes with grid_scan accepts one initial state")
+    kwargs.pop("rho0_batch", None)
+    points = np.stack([m.reshape(-1) for m in np.meshgrid(*axes, indexing="ij")], axis=1)
+    result = parameter_scan(
+        prepared, rho0, t_span, parameter_slots=slots, parameter_batch=points, **kwargs
+    )
+    result.metadata.update(
+        {
+            "scan_kind": "grid",
+            "grid_shape": tuple(int(axis.size) for axis in axes),
+            "grid_axes": dict(zip(_parameter_slot_names(slots) or [], axes, strict=True)),
+        }
+    )
+    return result
+
+
 def grid_scan(
     prepared: PreparedLindbladProblem,
     rho0: npt.NDArray[np.complex128] | npt.NDArray[np.float64],
@@ -541,10 +585,17 @@ def grid_scan(
     validate_density_reduction(
         density_reduction, kwargs.get("solver", "dopri5"), kwargs.get("evolution_device", "cpu")
     )
-    if kwargs.pop("simd_lanes", 1) != 1:
-        raise ValueError("simd_lanes requires shared parameters and is unavailable for grid_scan")
     if not scan:
         raise ValueError("scan must contain at least one parameter")
+    if kwargs.get("simd_lanes") == "auto" and (
+        kwargs.get("evolution_device", "cpu") != "cpu" or kwargs.get("solver") == "dense_eig"
+    ):
+        kwargs.pop("simd_lanes")
+    if kwargs.get("simd_lanes", 1) != 1:
+        return _grouped_grid_scan(
+            prepared, rho0, t_span, scan, {**kwargs, "density_reduction": density_reduction}
+        )
+    kwargs.pop("simd_lanes", None)
     if kwargs.get("execution_mode") is None:
         kwargs["execution_mode"] = (
             "expanded_sparse"

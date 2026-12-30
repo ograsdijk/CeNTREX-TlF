@@ -341,17 +341,20 @@ pub fn solve_batch_ode(
     };
 
     if simd_lanes != 1 {
-        if !matches!(solver, OdeSolver::Dopri5 | OdeSolver::Tsit5)
-            || execution_mode != ExecutionMode::ExperimentalStructuredSparseDenseDiagSoaSingleUnpack
-            || stop_event.is_some()
-            || parameter_batch.is_some()
-            || parameter_width != 0
-            || integral_method == IntegralMethod::Sampled
-            || options.saveat.is_none()
-        {
-            return Err("simd_lanes requires a shared structured CPU plan, dopri5 or tsit5, fixed output times, and no parameter overrides or events".into());
+        // Zero selects four lanes when grouping is expected to pay off.
+        let auto = simd_lanes == 0;
+        let supported = matches!(solver, OdeSolver::Dopri5 | OdeSolver::Tsit5)
+            && execution_mode
+                == ExecutionMode::ExperimentalStructuredSparseDenseDiagSoaSingleUnpack
+            && stop_event.is_none()
+            && integral_method != IntegralMethod::Sampled
+            && options.saveat.is_some();
+        if !supported && !auto {
+            return Err("simd_lanes requires a shared structured CPU plan, dopri5 or tsit5, fixed output times, and no events".into());
         }
-        let batch = lanes::Batch {
+        let mut batch = lanes::Batch {
+            slots: parameter_slot_indices,
+            parameters: parameter_batch,
             reduce: rhs_options.density_reduction == super::rhs::DensityReduction::On,
             plan,
             solver,
@@ -364,12 +367,18 @@ pub fn solve_batch_ode(
             parallel,
             threads,
         };
-        return match simd_lanes {
-            2 => batch.solve::<2>(),
-            4 => batch.solve::<4>(),
-            8 => batch.solve::<8>(),
-            _ => Err("simd_lanes must be 1, 2, 4 or 8".into()),
-        };
+        if !auto {
+            return match simd_lanes {
+                2 => batch.solve::<2>(),
+                4 => batch.solve::<4>(),
+                8 => batch.solve::<8>(),
+                _ => Err("simd_lanes must be 0, 1, 2, 4 or 8".into()),
+            };
+        }
+        if supported && batch.worth_grouping(rhs_options.density_reduction) {
+            batch.reduce = true;
+            return batch.solve::<4>();
+        }
     }
     // Reuse per-thread workers (RHS + workspace + output buffers) across
     // trajectories, mirroring solve_grid_ode_direct's GridWorker pattern,
@@ -521,6 +530,7 @@ fn collect_batch_results(
         total_stats.rejected_steps += stats.rejected_steps;
         total_stats.rhs_calls += stats.rhs_calls;
         total_stats.reduced_trajectories += stats.reduced_trajectories;
+        total_stats.simd_groups += stats.simd_groups;
         if stats.event_triggered {
             total_stats.event_triggered = true;
         }
