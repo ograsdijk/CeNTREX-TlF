@@ -1,6 +1,7 @@
 pub mod adjoint;
 pub mod blas;
 pub mod cpu_kernel;
+pub mod dense;
 pub mod eval;
 pub mod layout;
 pub mod ode_batch;
@@ -10,6 +11,7 @@ pub mod python_api;
 pub mod rhs;
 
 use adjoint::solve_lindblad_adjoint_py;
+use dense::solve_static_dense_py;
 use plan::PreparedLindbladPlan;
 use pyo3::prelude::*;
 use python_api::{
@@ -30,5 +32,6 @@ pub fn register_python_api(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(solve_lindblad_batch_ode_py, m)?)?;
     m.add_function(wrap_pyfunction!(solve_lindblad_grid_ode_py, m)?)?;
     m.add_function(wrap_pyfunction!(solve_lindblad_adjoint_py, m)?)?;
+    m.add_function(wrap_pyfunction!(solve_static_dense_py, m)?)?;
     Ok(())
 }

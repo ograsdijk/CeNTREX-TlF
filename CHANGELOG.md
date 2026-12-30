@@ -11,9 +11,15 @@
   chunk statistics report what was used.
 - A CUDA session with density reduction keeps its workspace when new initial states stay inside
   the reachable set.
-- `solver="dense_eig"` solves small systems (at most 96 active coordinates) in stacks and sends
-  several points to a worker at a time. An 11-level scan of 40,401 points went from 20.7 to
-  2.1 s, with results equal to rounding. Larger systems are unchanged.
+- `solver="dense_eig"` CPU scans now run in Rust on native threads instead of Python processes,
+  using the LAPACK that SciPy ships. There is no process start-up and no main guard is needed.
+  An 11-level scan of 40,401 points went from 20.7 to 0.4 s and a 29-level, 380-point scan from
+  2.7 to 1.1 s. Results agree with the previous version to rounding, for every output.
+  `threads` now counts threads and defaults to the logical CPU count;
+  `solver_stats["backend"]` reports the path used.
+- The process-based path remains for CUDA projection, `DenseLindbladSession` and extensions
+  without the new routine. It solves small systems (at most 96 active coordinates) in stacks
+  and sends several points to a worker at a time.
 
 ## 0.4.3
 

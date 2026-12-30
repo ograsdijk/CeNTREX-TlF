@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
 import pickle
@@ -13,6 +14,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from functools import lru_cache
 from multiprocessing import get_context
 from typing import Any
 
@@ -31,6 +33,9 @@ _RATES = {"weighted_rate", "photon_rate", "excited_population_rate"}
 _WORKER_EXTRACTOR: Any = None
 _WORKER_BARRIER: Any = None
 _WORKER_LIMIT: Any = None
+# CPU scans run on native threads when the extension and SciPy allow it. The
+# process-based path below remains for CUDA, sessions and older extensions.
+_NATIVE = True
 # Points with at most this many active coordinates are factorized as a stack.
 # Above it the matrix work dominates and points are solved one at a time.
 _STACK_DIMENSION = 96
@@ -42,6 +47,61 @@ def _physical_workers() -> int:
     import psutil
 
     return psutil.cpu_count(logical=False) or max(1, (os.cpu_count() or 1) // 2)
+
+
+def _native_threads() -> int:
+    """Logical CPUs available here, or RAYON_NUM_THREADS as for the ODE solvers."""
+    setting = os.environ.get("RAYON_NUM_THREADS", "")
+    if setting.isdigit() and int(setting) > 0:
+        return int(setting)
+    if hasattr(os, "sched_getaffinity"):
+        return max(1, len(os.sched_getaffinity(0)))
+    return os.cpu_count() or 1
+
+
+@lru_cache(maxsize=1)
+def _lapack_addresses() -> tuple[int, ...] | None:
+    """Addresses of SciPy's own LAPACK/BLAS routines, or None if unusable.
+
+    ``cython_lapack`` and ``cython_blas`` publish them for compiled callers. The
+    argument count and 32-bit integers are checked against the published signature.
+    """
+    from scipy.linalg import cython_blas, cython_lapack
+
+    get_name = ctypes.pythonapi.PyCapsule_GetName
+    get_name.restype, get_name.argtypes = ctypes.c_char_p, [ctypes.py_object]
+    get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
+    get_pointer.restype = ctypes.c_void_p
+    get_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
+    addresses = []
+    for module, name, arguments, integers in (
+        (cython_lapack, "dgeev", 14, 6),
+        (cython_lapack, "dgetrf", 6, 5),
+        (cython_lapack, "dgetrs", 9, 6),
+        (cython_lapack, "dgecon", 9, 4),
+        (cython_blas, "dgemm", 13, 6),
+    ):
+        capsule = getattr(module, "__pyx_capi__", {}).get(name)
+        if capsule is None:
+            return None
+        signature = get_name(capsule)
+        parameters = signature.decode().partition("(")[2].rstrip(")").split(",")
+        if (
+            len(parameters) != arguments
+            or sum(p.strip() == "int *" for p in parameters) != integers
+        ):
+            return None
+        addresses.append(get_pointer(capsule, signature))
+    return tuple(addresses) if all(addresses) else None
+
+
+def _native_solver() -> Any:
+    if not _NATIVE:
+        return None
+    from .. import centrex_tlf_rust
+
+    solver = getattr(centrex_tlf_rust, "solve_static_dense_py", None)
+    return solver if solver is not None and _lapack_addresses() is not None else None
 
 
 def _spool_payload(payload: dict[str, Any]) -> str:
@@ -988,6 +1048,103 @@ def _sample_times(
     return times
 
 
+def _solve_native(
+    solver: Any,
+    prepared: PreparedLindbladProblem,
+    execution_mode: str,
+    names: Sequence[str],
+    groups: Mapping[tuple[complex, ...], list[int]],
+    packed: np.ndarray,
+    options: dict[str, Any],
+    times: np.ndarray,
+    threads: int,
+    grid: bool,
+    collect_stats: bool,
+) -> tuple[np.ndarray, list[dict[str, Any]]]:
+    """Solve all unique parameter points in Rust; see ``rust/src/lindblad/dense.rs``."""
+    from .batch import _parameter_slot_indices
+
+    layout = prepared.layout
+    rows, integrated, selected = _output_rows(
+        layout, options["output"], options["output_indices"], options["integral_weights"]
+    )
+    full = options["output"] == "full"
+    members = list(groups.values())
+    order = np.concatenate(members)
+    states = None
+    if not grid:
+        offsets = np.cumsum([0, *map(len, members)])
+        states = offsets.tolist(), order.tolist()
+    flat, numbers, failed = solver(
+        prepared.rust_plan,
+        _lapack_addresses(),
+        _parameter_slot_indices(prepared, list(names)),
+        np.array(list(groups), dtype=complex).reshape(len(groups), len(names)),
+        np.ascontiguousarray(packed, dtype=float),
+        states,
+        None if full else np.ascontiguousarray(rows),
+        int(integrated),
+        np.asarray(times, dtype=float) - options["t0"],
+        threads,
+    )
+    per_point = len(packed) if grid else 1
+    width = layout.packed_len if full else len(rows)
+    values = flat.reshape(-1, per_point, len(times), width)
+    extractor = None
+    fallback = {}
+    for g in np.flatnonzero(failed):
+        # The Python path either raises the specific error or, for a borderline
+        # check, supplies the point.
+        if extractor is None:
+            extractor = _StaticLiouvillian(
+                prepared.to_payload(), execution_mode, prepared.rust_plan
+            )
+        parameters = dict(zip(names, list(groups)[g], strict=True))
+        initial = packed if grid else packed[members[g]]
+        result, stats, _ = _work(extractor, parameters, initial, options, times, False)
+        fallback[g] = stats
+        if selected:
+            result = np.stack((result.real, result.imag), axis=-1).reshape(*result.shape[:2], -1)
+        if grid:
+            values[g] = result
+        else:
+            values[offsets[g] : offsets[g + 1], 0] = result
+    if selected:
+        values = values[..., 0::2] + 1j * values[..., 1::2]
+    if grid and len(order) != len(members):
+        # Duplicate parameter points share one factorization.
+        source = np.empty(len(order), dtype=int)
+        for g, indices in enumerate(members):
+            source[indices] = g
+        values = values[source]
+    elif not grid and not np.array_equal(order, np.arange(len(order))):
+        ordered = np.empty_like(values)
+        ordered[order] = values
+        values = ordered
+    stats_list = []
+    if collect_stats:
+        for g, row in enumerate(numbers.tolist()):
+            if g in fallback:
+                stats_list.append(fallback[g])
+                continue
+            active, sinks, rcond, residual, probes, extract, factor, project = row
+            stats_list.append(
+                dict(
+                    active_dimension=int(active),
+                    packed_dimension=layout.packed_len,
+                    sink_count=int(sinks),
+                    reciprocal_condition=rcond,
+                    eigenbasis_residual=residual,
+                    residual_probe_count=int(probes),
+                    factorization_seconds=factor,
+                    parameter_bind_extract_seconds=extract,
+                    projection_seconds=project,
+                    worker_total_seconds=extract + factor + project,
+                )
+            )
+    return values.reshape(-1, len(times), values.shape[-1]), stats_list
+
+
 def _solve_dense_batch(
     prepared: PreparedLindbladProblem,
     rho0_batch: Any,
@@ -1081,6 +1238,60 @@ def _solve_dense_batch(
     options = dict(
         output=output, output_indices=output_indices, integral_weights=integral_weights, t0=span[0]
     )
+    solver = _native_solver() if evolution_device == "cpu" and dense_session is None else None
+    if solver is not None and total and len(times):
+        start = time.perf_counter()
+        if not parallel:
+            workers = 1
+        else:
+            workers = min(_native_threads() if threads is None else threads, len(groups))
+        with threadpool_limits(limits=1):
+            values, stats_list = _solve_native(
+                solver,
+                prepared,
+                execution_mode,
+                names or [],
+                groups,
+                packed,
+                options,
+                times,
+                workers,
+                _grid,
+                collect_stats,
+            )
+        if output_when == "final":
+            values = values[:, 0]
+        seconds = time.perf_counter() - start
+        stats = dict(
+            solver="dense_eig",
+            backend="rust",
+            evolution_device="cpu",
+            workers=workers,
+            blas_threads_per_worker=1,
+            factorization_count=len(groups),
+            saved_points=len(times),
+            total_seconds=seconds,
+            worker_startup_seconds=0.0,
+            steady_state_seconds=seconds,
+            evaluator_count=workers,
+            startup_synchronized=False,
+            pool_reused=False,
+            session_startup_seconds=None,
+            factorizations=stats_list,
+            full_reconstruction_device="cpu",
+            function_evaluations=0,
+        )
+        return LindbladBatchResult(
+            times,
+            values,
+            output,
+            None if output_indices is None else list(output_indices),
+            total,
+            names,
+            np.repeat(parameter_values, len(packed), axis=0) if _grid else parameter_values,
+            stats if collect_stats else None,
+            {} if metadata is None else dict(metadata),
+        )
     payload = prepared.to_payload()
     work = [
         (
@@ -1234,6 +1445,7 @@ def _solve_dense_batch(
         values = values[:, 0]
     stats = dict(
         solver="dense_eig",
+        backend="python",
         evolution_device=evolution_device,
         workers=workers,
         blas_threads_per_worker=1,

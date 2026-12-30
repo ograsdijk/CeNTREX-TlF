@@ -143,7 +143,7 @@ photons = result.values.reshape(-1, 801)[:, -1].real   # integrated photons per 
 ```
 
 This drive is static, so `solver="dense_eig"` gives the same photon numbers (to 1.5e-11)
-about 11× faster; see Performance. `dopri5` is shown because it also covers
+more than 10× faster; see Performance. `dopri5` is shown because it also covers
 time-dependent drives.
 
 Everything used above is re-exported from `centrex_tlf.lindblad` directly; the deeper import paths
@@ -400,9 +400,8 @@ Capabilities that already exist — check here before building something new.
   **no `execution_mode` argument**. `tsit5` is a reasonable alternative.
 - **For a static drive, use `solver="dense_eig"`.** "Static" means nothing in the problem
   depends on time: constant Rabi rates and polarizations, no beam profile, no switching.
-  The recipe above is static, and its 380-point scan takes 2.7 s with `dense_eig` and
-  `parallel=True`, 8 s with `parallel=False` (21 ms per point with 801 save points, 16 ms
-  with `output_when="final"`), against 30 s for `dopri5` on 16 logical cores, with photon
+  A 29-level, 380-point scan like the recipe's takes 1.1 to 1.3 s with `dense_eig` and
+  `parallel=True` against 14 to 19 s for `dopri5` on 8 cores (16 logical), with photon
   numbers agreeing to 1.5e-11. It is a drop-in change: `dt`, `reltol` and `abstol` are
   accepted and ignored. The explicit solvers are slow here because their step is pinned
   to ~2 ns by stability (coherences oscillating at the detuning plus the B-state
@@ -410,20 +409,19 @@ Capabilities that already exist — check here before building something new.
   `reltol=1e-7` and at `1e-4` alike.
 - `dense_eig` is not always faster. Its cost does not depend on the interaction time, while
   `dopri5` takes proportionally more steps. Measured with `parallel=True`, `dopri5` against
-  `dense_eig`: 17 levels, 5000 points, 1.7 vs 2.3 s for 20 µs and 8.3 vs 2.3 s for 109 µs;
-  29 levels, 380 points, 2.8 vs 4.4 s and 14 vs 2.7 s; 38 levels, 200 points, 1.6 vs 6.3 s and
-  8.6 vs 6.3 s. Use `dopri5` for short interactions and for small scans of small systems
-  (17 levels, 380 points, 20 µs: 0.13 s against 0.28 s for `dense_eig` with `parallel=False`).
+  `dense_eig`: 11 levels, 40 401 points, 20 µs, 1.4 vs 0.4 s; 17 levels, 5000 points, 2.0 vs
+  0.4 s for 20 µs and 10 vs 0.4 s for 109 µs; 29 levels, 380 points, 4.0 vs 1.0 s and 19 vs
+  1.1 s; 38 levels, 200 points, 2.2 vs 3.0 s and 11 vs 2.7 s. Prefer `dopri5` only for large
+  systems (38 levels and up) over short interactions.
 - **Check the tolerance when polarizations switch.** With square-wave microwave switching
   (rotational cooling, 200 µs) `reltol=1e-3` left 0.55% of the population outside J=0 where the
   converged answer is 0.17%. `reltol=1e-6, abstol=1e-8` is within 1.3e-5 at 4x the solve time.
-- `parallel=True` with `dense_eig` starts a process pool, which costs ~1.5 s before the
-  first point (one package import per worker, done concurrently). Use it when the serial
-  scan would take longer than ~3 s, roughly 150 points; what decides that is the total
-  work, not the number of initial states. Measured, serial against parallel: 32 points ×
-  1 state, 0.5 vs 1.6 s; 380 points × 1 state, 5.9 vs 2.2 s; 32 points × 1000 states,
-  1.0 vs 1.9 s; 380 points × 1000 states, 12.3 vs 7.6 s. To pay the start-up once across
-  several calls, hold a `DenseLindbladSession` and pass `dense_session=`.
+- `dense_eig` CPU scans run on native threads, so there is no start-up cost, no main guard is
+  needed, and `parallel=True` pays off for small scans too. It uses SciPy's own LAPACK.
+  `solver_stats["backend"]` is `"rust"`, or `"python"` for the slower process-based path. That
+  path is used for `evolution_device="cuda"`, with a `dense_session`, and when the extension or
+  SciPy lacks the routines; it needs a main guard on Windows. Do not pass a `dense_session` for
+  CPU scans: it is slower than the default.
 - Extra initial states are almost free with `dense_eig`
   (`grid_scan(..., rho0=None, rho0_batch=...)`): one parameter point takes 0.04 s for 1
   or for 1000 initial states and 0.8 s for 20 000. A parameter point costs 15–35 ms
@@ -469,7 +467,7 @@ Capabilities that already exist — check here before building something new.
 - Cost anchor (29-level system, 109 µs trajectory, 8-core laptop): ~0.2 s per OBE build,
   ~10 ms for `prepare_lindblad_problem`, ~85 ms per trajectory with `dopri5`, so ~32 s
   for a 380-point detuning spectrum with `parallel=True` (one trajectory alone is ~0.7 s
-  on one core). With `dense_eig` the same spectrum takes ~8 s on one core and ~2.7 s
+  on one core). With `dense_eig` the same spectrum takes ~8 s on one core and ~1.2 s
   with `parallel=True`. `import centrex_tlf` takes ~1.0 s; pandas and matplotlib are
   loaded on first use, not at import.
   Builds scale with the system: 0.1–0.5 s for 30–70 levels, polarization switching at the
@@ -508,8 +506,8 @@ Capabilities that already exist — check here before building something new.
 - `grid_scan(..., rho0=None, rho0_batch=initial_states)` solves independent
   populations at every parameter point. Result ordering is parameter point,
   then initial state; metadata records the initial-state count.
-- CPU scans use physical-core process counts by default (or explicit `threads`)
-  and one BLAS thread per worker. Use a main guard for parallel Windows scripts.
+- CPU scans use one native thread per logical CPU by default (or explicit `threads`, or
+  `RAYON_NUM_THREADS`) with one BLAS thread each.
 - `prepare_dense_lindblad_propagator` exposes factorization reuse and full density
   reconstruction. Exact reachability/sink reduction is checked; use `reduce=False`
   if later initial coherences may lie outside the reduced subspace.

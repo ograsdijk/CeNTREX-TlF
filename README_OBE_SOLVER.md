@@ -271,7 +271,7 @@ Existing forward defaults and output routing remain unchanged.
 ## Dense Solver for Constant Fields and Drives
 
 `solver="dense_eig"` uses the Rust prepared model's analytic packed Liouvillian,
-then factors it on the CPU with SciPy. It performs **one decomposition per unique
+then factors it on the CPU with SciPy's LAPACK. It performs **one decomposition per unique
 parameter row**, solves all that row's initial states together, and evaluates
 exponential factors at every requested time. The default remains `dopri5`.
 
@@ -325,37 +325,44 @@ The explicit `rho0_batch` grid option is available with `dense_eig`; pass
 packed batches. Batch trajectories with identical parameter rows share a
 factorization; result rows retain their input ordering.
 
-Parallel dense scans use processes across distinct parameter rows and one BLAS
-thread per process. Each worker prepares one native plan, evaluator and workspace;
-parameter points replace scalar overrides and invalidate coefficient caches
-without rebuilding the plan. `threads` sets the process count, capped by the number of
-unique rows; otherwise the solver uses the physical-core count. All initial
-states at one parameter point share one process. On Windows and other platforms
-using process spawning, run parallel scripts under an
-`if __name__ == "__main__":` guard. Small scans can use `parallel=False` to avoid
-process startup. Eigenbasis storage scales as the square of the packed generator
-dimension, and full trajectories may require much more memory than photons.
-With `collect_stats=True, profile_startup=True`, `worker_startup_seconds` and `steady_state_seconds`
-separate worker setup from solving; `factorizations` records parameter binding
-and generator extraction, decomposition/reduction, and projection times per point.
-Reported steady-state time still includes communication and output collation.
-Startup profiling synchronizes worker readiness; it is opt-in because normal
-scans can overlap early work with later worker startup. Without this profiling
-option, parallel startup/steady-state fields are `None`; total time and per-point
-stage timings are still available with `collect_stats=True`.
+CPU scans run in Rust, on native threads across distinct parameter rows with one BLAS
+thread each. Rust calls the LAPACK and BLAS that SciPy ships, through the addresses
+published by `scipy.linalg.cython_lapack` and `cython_blas`. `threads` sets the thread
+count, capped by the number of unique rows; the default is `RAYON_NUM_THREADS` if set,
+otherwise the logical CPU count. There is no process start-up and no main guard is needed.
+A point that fails a conditioning or residual check is solved again by the Python
+implementation, which raises the specific error. Eigenbasis storage scales as the square of
+the packed generator dimension, and full trajectories may require much more memory than
+photons. With `collect_stats=True`, `factorizations` records parameter binding and generator
+extraction, decomposition/reduction, and projection times per point, and `backend` is
+`"rust"` or `"python"`.
 
-Scans send several parameter points to a worker at a time. On the CPU, points with the same
-sparsity pattern and at most 96 active coordinates are solved together as stacked matrices, with
-the same conditioning and residual checks as single points; a point that fails a check is solved
-again on its own. Their entries in `factorizations` contain `stacked_points`, with times averaged
-over the stack. An 11-level scan of 40,401 points went from 20.7 to 2.1 s this way (`dopri5`:
-1.0 s). Larger systems are unchanged, because matrix work dominates there.
+Measured on 8 cores (16 logical), against the previous process-based version and `dopri5`:
+
+| Scan | `dense_eig` before | `dense_eig` now | `dopri5` |
+|---|---|---|---|
+| 11 levels, 40,401 points, 20 µs | 20.7 s | 0.4 s | 1.4 s |
+| 17 levels, 5,000 points, 109 µs | 2.3 s | 0.4 s | 10 s |
+| 29 levels, 380 points, 109 µs | 2.7 s | 1.1 s | 19 s |
+| 38 levels, 200 points, 20 µs | 6.3 s | 3.0 s | 2.2 s |
+| 38 levels, 200 points, 109 µs | 6.3 s | 2.7 s | 11 s |
+
+The 17- to 38-level "before" times include sending several points per task, which was never
+released on its own.
+
+The process-based Python path is still used for `evolution_device="cuda"`, with a
+`dense_session`, and when the extension or SciPy lacks the required routines. It uses one
+process per physical core by default, needs an `if __name__ == "__main__":` guard on Windows,
+and solves points with the same sparsity pattern and at most 96 active coordinates as stacked
+matrices (`stacked_points` in `factorizations`). With `collect_stats=True, profile_startup=True`
+it reports `worker_startup_seconds` and `steady_state_seconds` separately; otherwise those
+fields are `None`. In Rust scans start-up is zero.
 
 ### Reusing Process Workers Across Calls
 
 `DenseLindbladSession` keeps process workers and their native evaluators alive for
-repeated dense scans of one prepared model. This mainly helps short scans and
-fitting calls; a single large scan already amortizes process startup.
+repeated CUDA-projected scans of one prepared model. For CPU scans it is slower than the
+default Rust threads, which have no start-up cost, so leave it out.
 
 ```python
 from centrex_tlf.lindblad import DenseLindbladSession, grid_scan

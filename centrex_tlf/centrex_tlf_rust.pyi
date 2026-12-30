@@ -115,3 +115,24 @@ def generate_coupling_matrix_py(
     """
     ...
 
+
+def solve_static_dense_py(
+    plan: Any,
+    addresses: Sequence[int],
+    slots: Sequence[int],
+    parameters: npt.NDArray[np.complex128],
+    states: npt.NDArray[np.float64],
+    groups: tuple[Sequence[int], Sequence[int]] | None,
+    rows: npt.NDArray[np.float64] | None,
+    order: int,
+    times: npt.NDArray[np.float64],
+    threads: int,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], list[bool]]:
+    """
+    Propagate static Lindblad problems for many parameter points on native threads.
+
+    Used by ``solver="dense_eig"``. ``addresses`` are those of SciPy's dgeev, dgetrf,
+    dgetrs, dgecon and dgemm. Values are flattened as (point, state, time, output);
+    points flagged in the returned list failed a check and must not be used.
+    """
+    ...
