@@ -72,9 +72,10 @@ pub fn h_rot_rigid(psi: UncoupledBasisState, constants: &XConstants) -> Uncouple
     constants.b_rot * j2(psi, constants)
 }
 
-/// Rotational Hamiltonian: B * J^2 - D * [J(J+1)]^2
+/// Rotational Hamiltonian: B * J^2 - D * [J(J+1)]^2 + H * [J(J+1)]^3
 pub fn h_rot(psi: UncoupledBasisState, constants: &XConstants) -> UncoupledState {
     constants.b_rot * j2(psi, constants) - constants.d_rot * j4(psi, constants)
+        + constants.h_rot * j6(psi, constants)
 }
 
 /// Helper for c3 term.
