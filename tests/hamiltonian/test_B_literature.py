@@ -42,14 +42,23 @@ def _parity_states():
 
 
 def _levels(QN, H, B_z=0.0):
-    """Eigenvalues (Hz) of the stretched mF = F levels, keyed by (J, F1, F, P)."""
-    H0 = H.Hrot + H.H_mhf_Tl + H.H_mhf_F + H.H_LD + H.H_cp1_Tl + H.H_c_Tl
-    w, v = np.linalg.eigh(H0 + B_z * H.HZz)
+    """Eigenvalues (Hz) of the stretched mF = F levels, keyed by (J, F1, F, P).
+
+    Each mF block is diagonalized on its own. At zero field levels that differ only
+    in mF are degenerate, so the eigenvectors of the full matrix are arbitrary
+    mixtures of them that depend on the LAPACK build and may not be labelable.
+    """
+    H_total = H.Hrot + H.H_mhf_Tl + H.H_mhf_F + H.H_LD + H.H_cp1_Tl + H.H_c_Tl + B_z * H.HZz
+    mF = np.array([s.mF for s in QN])
+    assert not np.any(H_total[mF[:, None] != mF[None, :]])
     levels = {}
-    for k in range(len(w)):
-        s = QN[int(np.argmax(np.abs(v[:, k])))]
-        if s.mF == s.F:
-            levels[(s.J, s.F1, s.F, s.P)] = w[k]
+    for m in np.unique(mF[mF >= 0]):
+        block = np.flatnonzero(mF == m)
+        w, v = np.linalg.eigh(H_total[np.ix_(block, block)])
+        for k in range(len(w)):
+            s = QN[block[int(np.argmax(np.abs(v[:, k])))]]
+            if s.mF == s.F:
+                levels[(s.J, s.F1, s.F, s.P)] = w[k]
     return levels
 
 
