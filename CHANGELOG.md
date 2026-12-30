@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.3 (unreleased)
+## 0.4.3
 
 Includes the changes prepared as 0.4.2, which was not published. The B-state constants are
 unchanged.
