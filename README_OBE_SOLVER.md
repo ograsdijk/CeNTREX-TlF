@@ -659,6 +659,42 @@ For cross-system evidence and workload-specific method guidance, see [the benchm
 Integration measurements and limitations are recorded in
 `benchmarks/spb_cu1_gpu_results/integrated_sharing/REPORT.md`.
 
+### Single-precision couplings on CUDA
+
+`CudaSolverOptions(coupling_precision="single")` evaluates the off-diagonal
+Hamiltonian products of the coherences in FP32. The density matrix, population
+products, diagonal energies, decay and Runge-Kutta sums stay in FP64, so the
+trace is conserved to the same accuracy as before. The default is `"double"`.
+It works with both CUDA ODE solvers, all RHS paths, sessions and the
+specialized kernel.
+
+512 trajectories, fixed Tsit5, 1 ns steps, RTX 5070 Ti. Speedups are medians of
+three or four paired runs with setup time subtracted. Differences are the
+largest over all density-matrix entries, at the end of a 0.5 to 2 us window.
+
+| System | Levels | With `density_reduction=True` | Default options | Difference from double |
+|---|---:|---:|---:|---:|
+| R(0) | 10 | 0.82 | 0.76 | 1.5e-8 |
+| Q(1) | 17 | 0.83 | 0.84 | 5.1e-9 |
+| CU1 | 26 | 1.38 | 1.53 | 1.3e-8 |
+| P(2) | 29 | 1.20 | 1.08 | 2.0e-9 |
+| R(2) | 38 | 1.49 | 1.29 | 1.4e-8 |
+| R(3) F1'=7/2 F'=4 | 49 | 2.47 | 1.61 | 2.8e-8 |
+| R(3) F1'=9/2 F'=4 | 49 | 1.94 | 1.15 | 4.6e-8 |
+| Rotational cooling | 70 | 2.32 | 1.74 | 1.0e-7 |
+
+State cleanup 1 (26 levels, 2 ns steps, specialized kernel) ran 1.90x faster at
+1,024 trajectories and 1.71x at 548. Over its full flight and dark period the
+populations changed by 1.7e-8, against 1.3e-5 from the 2 ns step itself.
+
+Longer runs, 64 trajectories and 1 ns steps: 1.9e-7 for rotational cooling over 20 us,
+5.0e-9 for P(2) and 1.2e-8 for R(2) over 108.7 us, and 5.4e-8 for R(3) F1'=7/2 over 40 us.
+
+Use it for systems with about 26 levels or more. Smaller ones are slower,
+because making the FP32 copies costs more than it saves. Rounding errors depend
+on the system, the drive and the flight length, so compare one representative
+run with `"double"` first. Chunk statistics report `coupling_precision`.
+
 ### Specialized FP64 CUDA Tsit5 kernels
 
 `CudaSolverOptions(rhs_specialization="auto")` now selects the benchmarked
@@ -693,7 +729,7 @@ complex term count, compilation/setup time and CUDA kernel attributes),
 The promoted improvements are the specialized FP64 FMA commutator/decay,
 stage fusion, invariant-diagonal reuse and measured launch settings. Density
 packing, Hamiltonian-envelope factoring, polarization-specific sparsity,
-precision and numerical steps are unchanged. CPU kernels are unaffected.
+default precision and numerical steps are unchanged. CPU kernels are unaffected.
 The prior prototype passed full-flight/dark-tail density checks within
 3.6e-15 and saved about 30% additional runtime against the already specialized
 non-FMA prototype on cleanup-1. These are workload-specific benchmark results,

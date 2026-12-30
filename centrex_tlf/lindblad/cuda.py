@@ -103,6 +103,13 @@ class CudaSolverOptions:
     ``specialized_block_size=None`` uses 128 threads for full chunks and 64 for
     partial chunks; an explicit value overrides this specialized-path choice.
     Generic kernels continue to use ``block_size``.
+
+    ``coupling_precision="single"`` evaluates the off-diagonal commutator
+    products of the coherences in FP32, which consumer GPUs run much faster than
+    FP64. The state, population products, diagonal energies, decay and
+    Runge-Kutta sums stay in FP64, so the trace is conserved as usual. Results
+    carry rounding errors that depend on the system and the flight length:
+    compare one representative run with the default ``"double"``.
     """
 
     batch_size: int = 512
@@ -121,12 +128,15 @@ class CudaSolverOptions:
     hamiltonian_sharing: str = "auto"
     rhs_specialization: str = "auto"
     specialized_block_size: int | None = None
+    coupling_precision: str = "double"
 
     def __post_init__(self) -> None:
         for name in ("coefficient_sharing", "hamiltonian_sharing", "rhs_specialization"):
             choices = {"auto", "off"} if name == "coefficient_sharing" else {"auto", "off", "on"}
             if not isinstance(getattr(self, name), str) or getattr(self, name) not in choices:
                 raise ValueError(f"CUDA {name} must be one of {sorted(choices)}")
+        if self.coupling_precision not in ("double", "single"):
+            raise ValueError("CUDA coupling_precision must be 'double' or 'single'")
         if not isinstance(self.density_reduction, bool):
             raise ValueError("CUDA density_reduction must be a bool")
         for name in [
@@ -205,6 +215,12 @@ def _basis(prepared: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarra
     bases = np.asarray(bases)
     if not np.isfinite(bases).all():
         raise ValueError("CUDA Hamiltonian basis contains nonfinite values")
+    # Energies near 1e12 rad/s leave imaginary rounding residue on the diagonal,
+    # far above the kernel's absolute reality check. Remove only that residue.
+    levels = np.arange(n)
+    energies = bases[:, levels, levels]
+    limit = 8 * np.finfo(float).eps * np.abs(energies.real).max(axis=1, keepdims=True)
+    bases[:, levels, levels] = np.where(np.abs(energies.imag) <= limit, energies.real, energies)
     support = np.any(bases != 0, axis=0)
     support |= support.T
     np.fill_diagonal(support, False)
@@ -426,7 +442,14 @@ class _Integrator:
         integral: bool,
         span: tuple,
     ):
-        from ._cuda_kernels import COMPONENT_KERNELS, HEADER, KERNELS, tile_kernel
+        from ._cuda_kernels import (
+            COMPONENT_KERNELS,
+            HEADER,
+            KERNELS,
+            SINGLE_HEADER,
+            single_couplings,
+            tile_kernel,
+        )
         from ._density_support import reachable_upper
 
         self.cp, self.options, self.solver = cp, options, solver
@@ -489,24 +512,27 @@ class _Integrator:
             self.E, self.HB = offdiag.shape[1], 1
         self.precompute = program.precompute
         functions, coefficients = program.functions, program.kernels
+        self.single = options.coupling_precision == "single"
+        convert = single_couplings if self.single else str
         source = (
             prefix
             + HEADER
+            + (SINGLE_HEADER if self.single else "")
             + "\n".join(compiler.helpers)
             + functions
             + coefficients
-            + KERNELS
+            + convert(KERNELS)
             + (
                 f"\n#define SINGLE_H_COMPONENT {int(len(program.amplitudes) == 1 and not len(program.remainder_edges))}\n"
                 f"#define HYBRID_H_COMPONENTS {int(bool(len(program.remainder_edges)))}\n"
-                + COMPONENT_KERNELS
+                + convert(COMPONENT_KERNELS)
                 if self.components
                 else ""
             )
             + _stage_source()
         )
         if self.tile:
-            source += tile_kernel(self.n, self.tile)
+            source += convert(tile_kernel(self.n, self.tile))
         module = cp.RawModule(code=source, options=("--std=c++17",))
         names = [
             "set_limit",
@@ -527,6 +553,8 @@ class _Integrator:
         ] + [f"stage_{i}" for i in range(1, 7)]
         if self.tile:
             names.append("product_tile")
+        if self.single:
+            names.append("to_single")
         if self.components:
             names.extend(("build_components", "build_remainder", "component_rhs"))
         self.kernels = {name: module.get_function(name) for name in names}
@@ -551,6 +579,11 @@ class _Integrator:
         self.hcols = cp.asarray(positions[1])
         self.hr = cp.empty(program.h_storage if self.components else (self.E, self.HB))
         self.hi = cp.empty_like(self.hr)
+        if self.single:
+            self.y_single = cp.empty(2 * self.P, cp.float32)
+            self.hr_single = cp.empty(self.hr.size, cp.float32)
+            self.hi_single = cp.empty(self.hr.size, cp.float32)
+            self.amplitudes_single = self.amplitudes.astype(cp.float32)
         self.diag = cp.empty((self.n, self.B))
         self.rates = cp.asarray(prepared.source_decay_rates)
         tp, tc, tr = [0], [], []
@@ -631,6 +664,8 @@ class _Integrator:
             if amplitudes is None:
                 return False
             self.amplitudes.set(amplitudes)
+            if self.single:
+                self.amplitudes_single.set(np.asarray(amplitudes, dtype=np.float32))
         self.cp.copyto(self.y, self.initial)
         self.params.set(np.ascontiguousarray(parameters.T))
         self.weights.set(weights)
@@ -788,6 +823,13 @@ class _Integrator:
             ),
             self.n * self.B,
         )
+        couplings = (y, self.hr, self.hi)
+        copies: tuple = ()
+        if self.single:
+            copies = couplings = (self.y_single, self.hr_single, self.hi_single)
+            for source, target in zip((y, self.hr, self.hi), copies, strict=True):
+                size = len(target)
+                self.launch("to_single", (source, target, np.int64(size), self.clock, s), size)
         tail = (self.diag, self.rates, self.tp, self.tc, self.tr, self.rows, self.cols, B, n)
         if self.components:
             self.launch(
@@ -805,29 +847,31 @@ class _Integrator:
                     *tail,
                     self.clock,
                     s,
+                    *copies,
+                    *((self.amplitudes_single,) if self.single else ()),
                 ),
                 self.P,
             )
         elif self.options.rhs == "direct":
             self.launch(
                 "direct_rhs",
-                (y, out, self.ptr, self.col, self.hr, self.hi, *tail, HB, self.clock, s),
+                (y, out, self.ptr, self.col, self.hr, self.hi, *tail, HB, self.clock, s, *copies),
                 self.P,
             )
         else:
             args = (
-                y,
+                couplings[0],
                 self.ar,
                 self.ai,
                 self.ptr,
                 self.col,
-                self.hr,
-                self.hi,
+                *couplings[1:],
                 B,
                 n,
                 HB,
                 self.clock,
                 s,
+                *((y, self.hr, self.hi) if self.single else ()),
             )
             if self.tile:
                 self.kernels["product_tile"](
@@ -926,7 +970,7 @@ class _Integrator:
                 raise ValueError("CUDA RHS specialization exceeds the generated-code budget")
             return
         start = time.perf_counter()
-        source = component_source(self, TS_A)
+        source = component_source(self, TS_A, self.single)
         if len(source.encode()) > 1_000_000:
             self._specialization = {"kernel": "generic", "reason": "code_size_limit"}
             if mode == "on":
@@ -1320,6 +1364,7 @@ def _solve_cuda_batch_impl(
                     precomputed_waveforms=g.precompute,
                     tile_size=g.tile,
                     rhs_specialization=dict(g._specialization),
+                    coupling_precision=options.coupling_precision,
                     diagonal_stage_reuse=g._reuse_diagonal,
                     block_size=g.options.block_size,
                     density_reduction=options.density_reduction,

@@ -15,6 +15,9 @@ unchanged.
 
 ### Fixed
 
+- CUDA ODE solves no longer reject Hamiltonians whose diagonal has only
+  rounding-level imaginary parts. This blocked the R(3) systems with
+  "CUDA Hamiltonian diagonal is not real".
 - Preserve explicit nanosecond samples with `save_start=False` in single,
   batch and grid solves. Only an exact start time is removed. Single and
   batch solves now share time normalization and statistics handling.
@@ -25,6 +28,11 @@ unchanged.
 
 ### Performance
 
+- Add `CudaSolverOptions(coupling_precision="single")`, off by default. It
+  evaluates the laser and microwave coupling products of the coherences in
+  FP32 and keeps everything else in FP64. On an RTX 5070 Ti it was 1.5 to 2.5x
+  faster with density reduction for 38 to 70 levels, and slower for 10 to 17
+  levels. See the [solver guide](README_OBE_SOLVER.md#single-precision-couplings-on-cuda).
 - Enable optional block reduction inside shared-drive SIMD groups with
   `density_reduction="on"` and `simd_lanes=2`, `4` or `8`. Grouped solves
   still use full coordinates by default. Incompatible initial coherences

@@ -577,3 +577,8 @@ Capabilities that already exist — check here before building something new.
   explicit benchmarking; unsupported factors still fall back. Auto avoids the
   measured multiple-component RC slowdown. See README_OBE_SOLVER.md for budgets
   and chunk diagnostics; independently varied powers do not guarantee a speedup.
+- `CudaSolverOptions(coupling_precision="single")` computes the coherences' coupling
+  products in FP32 and everything else in FP64. Default `"double"`. Measured on an RTX
+  5070 Ti: 1.5-2.5x faster at 38-70 levels with `density_reduction=True`, slower at 10-17
+  levels, density differences up to about 1e-7. Compare one run with `"double"` before
+  relying on it.
