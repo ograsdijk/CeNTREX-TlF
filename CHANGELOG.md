@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.4.3 (unreleased)
+
+Includes the changes prepared as 0.4.2, which was not published. The B-state constants are
+unchanged.
+
+### Changed
+
+- Use all seven Hoeft & Nair (1987) X rotational coefficients for 205TlF
+  and 203TlF. Python and Rust include the signed sextic term. Rebuild
+  native extensions and regenerate frequency-dependent caches. Use
+  `x_rotational_constants(isotope, v)` for B, D, H in Hz. Changing the
+  rotational isotope does not supply isotope-specific hyperfine constants.
+
+### Fixed
+
+- Preserve explicit nanosecond samples with `save_start=False` in single,
+  batch and grid solves. Only an exact start time is removed. Single and
+  batch solves now share time normalization and statistics handling.
+- The NIST TlF constants table URL (`.../Diatomic/Html/Tables/TlF.html`) returns 404. The
+  references in `constants.py` now cite its Wayback Machine snapshot (2026-01-09) plus the live
+  NIST TlF entry page and line list.
+- AGENTS.md dated the B-state Zeeman sign fix to after 0.4.1. It shipped in 0.4.1.
+
+### Performance
+
+- Enable optional block reduction inside shared-drive SIMD groups with
+  `density_reduction="on"` and `simd_lanes=2`, `4` or `8`. Grouped solves
+  still use full coordinates by default. Incompatible initial coherences
+  raise an error identifying the trajectory.
+
+- Vectorize adaptive DOPRI5 and Tsit5 stage arithmetic and single-trajectory
+  error estimation on AVX2, with a scalar fallback.
+- Automatically skip disconnected density blocks in eligible independent
+  AVX2/FMA solves. Use `density_reduction="off"` to compare the full path
+  or `"on"` to require blocks. See the [solver guide](README_OBE_SOLVER.md#adaptive-cpu-density-reduction).
+- Share packed initial states across static dense grid points, expand CUDA
+  inputs by device batch, and cache line-specific field interpolation.
+
+- Reuse symbolic rotating-frame diagonals across compatible OBE builds.
+  Each build recomputes the coupling graph, numerical energies and amplitudes.
+- Use precompiled AVX2/FMA commutator rows for 10, 17, 26, 29, 38, 40, 49 and
+  70 levels in the default packed CPU path. Other sizes use dynamic widths.
+  Rebuild the Rust extension when updating a source checkout.
+- Add optional `simd_lanes=2`, `4` or `8` to `solve_lindblad_batch` and
+  `initial_condition_scan` for shared-parameter CPU DOPRI5 and Tsit5 solves
+  on AVX2/FMA. The default remains independent stepping (`simd_lanes=1`).
+- Add `CudaLindbladSession(prepared)` and the `cuda_session=` argument for
+  repeated fixed-step CUDA ODE solves and scans. Compatible calls reuse
+  device buffers and captured graphs. Results report workspace hits and
+  builds in metadata. See the [examples](README.md#lindblad-solver-performance-options)
+  and [paired benchmarks](benchmarks/performance_investigation_042/implementation.md).
+
+### Packaging
+
+- Releases include a source archive as well as wheels, and every wheel is installed and
+  checked before publishing. The Windows debug symbol file is no longer tracked.
+
 ## 0.4.1
 
 ### Added

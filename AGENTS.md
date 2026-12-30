@@ -157,7 +157,7 @@ Each of these produces plausible-looking but wrong output rather than an error.
 - **Hamiltonian dataclass attributes are in Hz; the generated `H(E, B)` functions are in
   rad/s.** `generate_uncoupled_hamiltonian_X` / `generate_coupled_hamiltonian_B` return a
   dataclass whose matrices (`Hff`, `Hrot`, `H_mhf_*`, `HSz`, `HZz`, …) are **frequencies in
-  Hz** — the X J=2 rotational eigenvalue is 4.0004e10, i.e. `6·B_rot` exactly, matching the
+  Hz** — the X J=2 rotational eigenvalue is 4.0004e10, i.e. `6·B_rot` to within the ~0.2 MHz distortion terms, close to the
   40005.98 MHz in `examples/hamiltonian/j2_mf0_crossing_report.md`.
   `generate_uncoupled_hamiltonian_X_function` / `generate_coupled_hamiltonian_B_function`
   multiply by 2π, so `H(E, B)` — and `H_int`, `H_symbolic`, detunings, Rabi rates and `Γ`
@@ -169,15 +169,17 @@ Each of these produces plausible-looking but wrong output rather than an error.
   which is silent: it blends lines that are actually resolved and leaves the physics looking
   qualitatively fine. Multiply by 2π once at construction and convert in exactly one place.
   Worked example, including a case where it moved a computed selectivity by more than an
-  order of magnitude: `reports/spb_detection/` (`analysis.to_MHz`, and §15 of its README).
-- **The X Hamiltonian changed; cached or pickled X Hamiltonians are stale.** X now carries a
-  quartic centrifugal-distortion term `-D_rot·[J(J+1)]²` (`D0_X = -Y02_X` ≈ 5.84 kHz), and
-  `B_rot` moved by ~24 kHz to the Dunham-derived `B0_X = Y01 + Y11/2 + Y21/4` ≈ 6.667355 GHz.
-  Anything rebuilt from a `.pkl` or an `@lru_cache` populated before this change will disagree
-  with a fresh build by tens of kHz in J=2 — enough to move a line position but not enough to
-  look broken. Regenerate cached Hamiltonians rather than reusing them. Both constants stay
-  derived from the Dunham coefficients `Y01_X`/`Y11_X`/`Y21_X`/`Y02_X`; do not hard-code them
-  separately, and note `rust/src/constants.rs` mirrors the same derivation.
+  order of magnitude: the SPB detection study, `reports/spb_detection/` in `CeNTREX-SPB-testing`
+  (`analysis.to_MHz`, and §15 of its README).
+- **The X Hamiltonian changed; cached or pickled X Hamiltonians are stale.** X uses the
+  seven v-dependent rotational coefficients of Hoeft & Nair (1987) and the terms
+  `B_rot·x - D_rot·x² + H_rot·x³` with `x = J(J+1)`. Anything rebuilt from a `.pkl` or an
+  `@lru_cache` populated by an earlier version can disagree with a fresh build, which can
+  move a line position without looking broken. Regenerate cached Hamiltonians rather than
+  reusing them. The constants stay derived from `Y01_X`, `Y11_X`, `Y21_X`, `Y31_X`, `Y02_X`,
+  `Y12_X` and `Y03_X`; do not hard-code them separately, and note `rust/src/constants.rs`
+  mirrors the same derivation. `constants.x_rotational_constants(isotope, v)` returns
+  B, D and H in Hz.
 - **Read level positions from `H_symbolic`, not `H_int`.** The rotating-frame line positions are
   `complex(sympy.N(system.H_symbolic[i, i].subs({selector.δ: 0}))).real / (2*np.pi*1e6)`. The
   `H_int` B block sits in a different energy origin and gives numbers off by orders of magnitude.
@@ -265,7 +267,7 @@ Each of these produces plausible-looking but wrong output rather than an error.
   ~100× less sensitive. **For quantitative work involving ±mF pairs, use a B field that
   actually lifts the degeneracy (≥1e-3 G, ideally the real experimental field) rather than
   the 1e-5 placeholder.**
-- **The B-state Zeeman sign was wrong up to and including 0.4.1.** The electronic
+- **The B-state Zeeman sign was wrong up to and including 0.4.0 (fixed in 0.4.1).** The electronic
   moment is antiparallel to L, so `H_Z = +gL μ_B B·L` and g_F is positive for the low-J
   B levels (+0.32 for J̃=1, F₁=1/2, F=1, i.e. +0.45 MHz/G for mF=+1). Earlier versions had
   the opposite sign, which is equivalent to reversing the magnetic field: nothing changes
@@ -363,6 +365,10 @@ Capabilities that already exist — check here before building something new.
   and `grid.strength(pol, E, ground_population=None)` = `w · |ε_q|² · |d_q|²` per component.
   A line label covers both upper parities at different frequencies; separate them with the
   `parity_allowed` column or argument before summing a peak.
+  Pass `X_constants=` / `B_constants=` (modified `XConstants` / `BConstants`, e.g.
+  `dataclasses.replace(BConstants(), q=1.83e6)`) to build with other constants; the
+  overrides are stored in `grid.parameters` and checked on load. The matrix builders
+  take `constants=` the same way.
   `grid.save(path)` / `TransitionFieldGrid.load(path, expected=...)` use `.npz` and refuse a
   different package version, reference Hamiltonians/dipoles or build parameters. Strengths are hints only (no populations,
   dark states or saturation — that needs the OBE). Ground `J ≤ 8` over 0–300 V/cm: ~4 s
@@ -472,7 +478,7 @@ Capabilities that already exist — check here before building something new.
   for these symbols is ~1e-12 at J = 100 and ~1e-9 at J = 2000.
 - Anything that changes the coupling matrix (polarization, E field) needs a rebuild. Detuning,
   Rabi rate and other runtime parameters do not — put them in the same `grid_scan`.
-- On-disk caching convention (from `examples/ramsey_rf/benchmarks/_cache`): the filename encodes
+- On-disk caching convention: the filename encodes
   the physics and solver settings plus a `_v1` version bump, and the `.npz` carries a scalar
   `cache_version` plus every parameter needed to invalidate it, along with timings.
 
@@ -533,9 +539,6 @@ Capabilities that already exist — check here before building something new.
 | Line frequencies and couplings versus E field, for peak assignment | `examples/hamiltonian/optical_field_grid.py` |
 | Branching ratios | `examples/couplings/branching_ratios.ipynb` |
 | State preparation (SPA) | `examples/spa paper/state_prep_python_example.ipynb` |
-
-Note that `examples/ramsey_rf/` contains only cached artifacts — its driver scripts are not in the
-working tree.
 
 ## Optional CUDA ODE solver
 

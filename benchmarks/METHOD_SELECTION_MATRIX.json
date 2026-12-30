@@ -1,0 +1,672 @@
+{
+  "schema_version": 1,
+  "benchmark_suite": "obe_method_selection",
+  "status": "cpu_execution_in_progress_gpu_deferred",
+  "execution_note": "CPU fixtures and staged screens are implemented and running. Matched DOPRI5/TSIT5 RHS and kernel sweeps, multicore and full-duration/grid confirmations are tracked in benchmarks/method_selection_results/cpu_authorized_20261020/coverage.json. GPU work is deferred at user request.",
+  "guide": "benchmarks/METHOD_SELECTION_GUIDE.md",
+  "result_schema": "benchmarks/METHOD_SELECTION_RESULTS.schema.json",
+  "fixtures": [
+    {
+      "id": "synthetic_sparse_chain_n8",
+      "kind": "synthetic",
+      "status": "specified_builder_pending",
+      "specification": {
+        "levels": 8,
+        "hamiltonian_graph": "undirected_nearest_neighbor_chain",
+        "hamiltonian_edges": 7,
+        "decay_channels": 7,
+        "decay_topology": "each_excited_level_to_level_0",
+        "initial_state": "pure_equal_amplitude_superposition_all_levels",
+        "diagonal_hamiltonian": "H[j,j] = j * 2*pi*100000 rad/s, j=0..N-1",
+        "edge_coupling": "H[i,j] = H[j,i] = 2*pi*10000 rad/s on each listed undirected graph edge",
+        "decay_rate_each_channel": "1e5 s^-1",
+        "time_span_s": [
+          0.0,
+          5e-05
+        ],
+        "initial_state_normalization": "rho = |psi><psi|, psi[j] = 1/sqrt(N)"
+      }
+    },
+    {
+      "id": "synthetic_sparse_chain_n16",
+      "kind": "synthetic",
+      "status": "specified_builder_pending",
+      "specification": {
+        "levels": 16,
+        "hamiltonian_graph": "undirected_nearest_neighbor_chain",
+        "hamiltonian_edges": 15,
+        "decay_channels": 15,
+        "decay_topology": "each_excited_level_to_level_0",
+        "initial_state": "pure_equal_amplitude_superposition_all_levels",
+        "diagonal_hamiltonian": "H[j,j] = j * 2*pi*100000 rad/s, j=0..N-1",
+        "edge_coupling": "H[i,j] = H[j,i] = 2*pi*10000 rad/s on each listed undirected graph edge",
+        "decay_rate_each_channel": "1e5 s^-1",
+        "time_span_s": [
+          0.0,
+          5e-05
+        ],
+        "initial_state_normalization": "rho = |psi><psi|, psi[j] = 1/sqrt(N)"
+      }
+    },
+    {
+      "id": "synthetic_sparse_chain_n32",
+      "kind": "synthetic",
+      "status": "specified_builder_pending",
+      "specification": {
+        "levels": 32,
+        "hamiltonian_graph": "undirected_nearest_neighbor_chain",
+        "hamiltonian_edges": 31,
+        "decay_channels": 31,
+        "decay_topology": "each_excited_level_to_level_0",
+        "initial_state": "pure_equal_amplitude_superposition_all_levels",
+        "diagonal_hamiltonian": "H[j,j] = j * 2*pi*100000 rad/s, j=0..N-1",
+        "edge_coupling": "H[i,j] = H[j,i] = 2*pi*10000 rad/s on each listed undirected graph edge",
+        "decay_rate_each_channel": "1e5 s^-1",
+        "time_span_s": [
+          0.0,
+          5e-05
+        ],
+        "initial_state_normalization": "rho = |psi><psi|, psi[j] = 1/sqrt(N)"
+      }
+    },
+    {
+      "id": "synthetic_dense_all_to_all_n8",
+      "kind": "synthetic",
+      "status": "specified_builder_pending",
+      "specification": {
+        "levels": 8,
+        "hamiltonian_graph": "all_pairs",
+        "hamiltonian_edges": 28,
+        "decay_channels": 7,
+        "decay_topology": "each_excited_level_to_level_0",
+        "initial_state": "pure_equal_amplitude_superposition_all_levels",
+        "diagonal_hamiltonian": "H[j,j] = j * 2*pi*100000 rad/s, j=0..N-1",
+        "edge_coupling": "H[i,j] = H[j,i] = 2*pi*10000 rad/s on each listed undirected graph edge",
+        "decay_rate_each_channel": "1e5 s^-1",
+        "time_span_s": [
+          0.0,
+          5e-05
+        ],
+        "initial_state_normalization": "rho = |psi><psi|, psi[j] = 1/sqrt(N)"
+      }
+    },
+    {
+      "id": "synthetic_dense_all_to_all_n16",
+      "kind": "synthetic",
+      "status": "specified_builder_pending",
+      "specification": {
+        "levels": 16,
+        "hamiltonian_graph": "all_pairs",
+        "hamiltonian_edges": 120,
+        "decay_channels": 15,
+        "decay_topology": "each_excited_level_to_level_0",
+        "initial_state": "pure_equal_amplitude_superposition_all_levels",
+        "diagonal_hamiltonian": "H[j,j] = j * 2*pi*100000 rad/s, j=0..N-1",
+        "edge_coupling": "H[i,j] = H[j,i] = 2*pi*10000 rad/s on each listed undirected graph edge",
+        "decay_rate_each_channel": "1e5 s^-1",
+        "time_span_s": [
+          0.0,
+          5e-05
+        ],
+        "initial_state_normalization": "rho = |psi><psi|, psi[j] = 1/sqrt(N)"
+      }
+    },
+    {
+      "id": "synthetic_dense_all_to_all_n32",
+      "kind": "synthetic",
+      "status": "specified_builder_pending",
+      "specification": {
+        "levels": 32,
+        "hamiltonian_graph": "all_pairs",
+        "hamiltonian_edges": 496,
+        "decay_channels": 31,
+        "decay_topology": "each_excited_level_to_level_0",
+        "initial_state": "pure_equal_amplitude_superposition_all_levels",
+        "diagonal_hamiltonian": "H[j,j] = j * 2*pi*100000 rad/s, j=0..N-1",
+        "edge_coupling": "H[i,j] = H[j,i] = 2*pi*10000 rad/s on each listed undirected graph edge",
+        "decay_rate_each_channel": "1e5 s^-1",
+        "time_span_s": [
+          0.0,
+          5e-05
+        ],
+        "initial_state_normalization": "rho = |psi><psi|, psi[j] = 1/sqrt(N)"
+      }
+    },
+    {
+      "id": "r0",
+      "kind": "existing",
+      "status": "specified_builder_pending",
+      "source": "benchmarks/benchmark_obe.py",
+      "case": "small static R(0) physical baseline with explicit settings; refresh legacy recipe constants and arguments before freezing",
+      "specification": {
+        "transition": "R0_F1_3o2_F2",
+        "qn_compact": true,
+        "retain_opposite_parity_levels": false,
+        "E_V_cm": [0.0, 0.0, 0.0],
+        "B_G": [0.0, 0.0, 0.001],
+        "Jmax_X": 3,
+        "Jmax_B": 3,
+        "polarization": "normalized_Z",
+        "polarization_amplitude": 1.0,
+        "rabi_rad_s": "centrex_tlf.constants.Γ",
+        "decay_rate_s_inverse": "centrex_tlf.constants.Γ",
+        "detuning_rad_s": 0.0,
+        "initial_state": "uniform incoherent population over the four X J=0 states selected by quantum-number labels; all other levels initially empty",
+        "time_span_s": [0.0, 0.00001],
+        "production_sample_count": 201,
+        "production_sampling": "uniform including initial and final endpoints",
+        "level_count": "derive from the fresh compact model and freeze in manifest"
+      },
+      "features": {
+        "static_generator": true,
+        "polarization_switching": false,
+        "eom": false,
+        "envelope": "constant",
+        "small_physical_system": true
+      },
+      "comparisons": [
+        "all_compatible_solver_families_and_rust_execution_modes",
+        "effective_preparation_and_kernel_options",
+        "static_dense_eigensolver_routes_and_factorization_reuse"
+      ]
+    },
+    {
+      "id": "cu1",
+      "kind": "existing",
+      "source": "benchmarks/bench_spb_cu1_gpu.py",
+      "case": "fixed 13-pass varying-height/power alternating-Doppler X/Z switching case; freeze one parameter/velocity/offset point",
+      "features": {
+        "levels": 26,
+        "polarization_switch_hz": 500000,
+        "distinct_polarization_coupling_matrices": 2,
+        "pass_count": 13,
+        "alternating_pass_doppler": true,
+        "eom": false,
+        "multipass_height_power_variation": true
+      }
+    },
+    {
+      "id": "rc",
+      "kind": "existing",
+      "source": "benchmarks/bench_rc_propagation.py",
+      "case": "one 70-state case with both microwave switches and optical EOM enabled; freeze parameters and envelope",
+      "features": {
+        "levels": 70,
+        "polarization_switch_hz": 1000000,
+        "distinct_polarization_coupling_matrices": 2,
+        "eom": true,
+        "gaussian_envelope_cases": true
+      }
+    },
+    {
+      "id": "r2_static",
+      "kind": "existing",
+      "status": "specified_builder_pending",
+      "source": "benchmarks/cross_system_fixtures.py",
+      "source_fixture": "r2_f4",
+      "case": "static R(2) without EOM for dense_eig versus ODE and factorization-amortization comparisons",
+      "specification": {
+        "transition": "R2_F1_7o2_F4",
+        "qn_compact": true,
+        "retain_opposite_parity_levels": true,
+        "E_V_cm": [0.0, 0.0, -170.0],
+        "B_G": [-0.01327, 0.19433, -0.48889],
+        "Jmax_X": 4,
+        "Jmax_B": 5,
+        "polarization": "normalized_X",
+        "polarization_amplitude": 1.0,
+        "rabi_rad_s": "centrex_tlf.constants.Γ",
+        "decay_rate_s_inverse": "centrex_tlf.constants.Γ",
+        "detuning_rad_s": 0.0,
+        "initial_state": "X J=2 F1=5/2 F=3 mF=0 selected by quantum-number labels",
+        "reuse_initial_states": "four independent X J=2 F1=5/2 F=3 states with mF=-1,0,1,2; freeze resolved labels and indices",
+        "screen_time_span_s": [0.0, 0.000001],
+        "finalist_time_span_s": [0.0, "0.02/184"],
+        "production_sample_count": 201,
+        "production_sampling": "uniform including initial and final endpoints",
+        "production_outputs": ["full_density_history", "endpoint_populations_on_supported_routes"],
+        "level_count": "derive from the fresh compact model and freeze in manifest"
+      },
+      "features": {
+        "static_generator": true,
+        "polarization_switching": false,
+        "eom": false,
+        "envelope": "constant"
+      },
+      "comparisons": [
+        "all_compatible_solver_families_and_rust_execution_modes",
+        "dense_eig_CPU_one_shot_and_DenseLindbladSession_worker_reuse",
+        "dense_eig_CUDA_evaluation_when_available",
+        "prepare_dense_lindblad_propagator_reduction_on_off",
+        "factorization_cost_separate_from_repeated_evaluation_at_fixed_generator"
+      ]
+    },
+    {
+      "id": "r2_eom",
+      "kind": "existing",
+      "source": "benchmarks/check_cuda_algorithms.py",
+      "case": "one existing R(2) EOM fixture and parameter snapshot",
+      "features": {
+        "eom": true,
+        "periodic_helpers": true
+      }
+    },
+    {
+      "id": "state_cleanup_1",
+      "kind": "application",
+      "source": "../CeNTREX-SPB-testing/simulations/optical_bloch/state_cleanup_1",
+      "case": "one frozen physical scan point, evaluated for all 12 independent initial states",
+      "features": {
+        "earth_magnetic_field": true,
+        "polarization_switch_hz": 500000,
+        "distinct_polarization_coupling_matrices": 2,
+        "multipass_height_power_variation": true,
+        "scan_axes": [
+          "power",
+          "detuning",
+          "forward_velocity",
+          "transverse_velocity",
+          "vertical_offset"
+        ],
+        "independent_initial_states": 12
+      }
+    }
+  ],
+  "workload_factors": {
+    "switching": [
+      "off",
+      "single_binary_switch",
+      "two_distinct_coupling_matrices",
+      "multiple_independent_switches"
+    ],
+    "eom": [
+      "off",
+      "on"
+    ],
+    "envelope": [
+      "constant",
+      "gaussian",
+      "multipass_common_height",
+      "multipass_varying_height_power"
+    ],
+    "scan": [
+      "single",
+      "detuning",
+      "power",
+      "velocity",
+      "multi_axis"
+    ],
+    "output": [
+      "endpoint_populations",
+      "selected_observables",
+      "full_density_history"
+    ],
+    "initial_conditions": [
+      "one",
+      "multiple_independent"
+    ]
+  },
+  "method_families": [
+    {
+      "id": "native_rust_ode_solver",
+      "choices": [
+        "dopri5",
+        "tsit5",
+        "fixed_dopri5",
+        "fixed_rk2",
+        "fixed_rk4"
+      ],
+      "constraints": [
+        "backend_rust",
+        "supported_outputs"
+      ]
+    },
+    {
+      "id": "scipy_integrator",
+      "choices": [
+        "scipy_rk45",
+        "scipy_bdf",
+        "scipy_radau"
+      ],
+      "constraints": [
+        "single_solve",
+        "full_saveat_output"
+      ]
+    },
+    {
+      "id": "python_integrator",
+      "choices": [
+        "python_rk45"
+      ],
+      "constraints": [
+        "backend_python",
+        "single_solve",
+        "full_saveat_output"
+      ]
+    },
+    {
+      "id": "rust_execution_mode",
+      "choices": [
+        "reference",
+        "structured",
+        "structured_upper",
+        "expanded_sparse",
+        "experimental_structured_sparse_dense",
+        "experimental_structured_sparse_dense_diag",
+        "experimental_structured_sparse_dense_soa",
+        "experimental_structured_sparse_dense_single_unpack",
+        "experimental_structured_sparse_dense_diag_soa",
+        "experimental_structured_sparse_dense_diag_single_unpack",
+        "experimental_structured_sparse_dense_soa_single_unpack",
+        "experimental_structured_sparse_dense_diag_soa_single_unpack"
+      ],
+      "benchmark_source": "benchmarks/bench_rc_propagation.py"
+    },
+    {
+      "id": "prepared_hamiltonian_assembly",
+      "choices": [
+        false,
+        true
+      ],
+      "constraints": [
+        "decomposed_rust_preparation"
+      ]
+    },
+    {
+      "id": "shared_coefficient_dag",
+      "choices": [
+        false,
+        true
+      ],
+      "constraints": [
+        "decomposed_rust_preparation"
+      ]
+    },
+    {
+      "id": "use_split_input_rhs",
+      "choices": [
+        false,
+        true
+      ],
+      "constraints": [
+        "native_cpu_single_batch_or_grid_paths",
+        "only_paths_where_rhs_changes_execution"
+      ]
+    },
+    {
+      "id": "cpu_packed_kernel",
+      "choices": [
+        "auto",
+        "original",
+        "avx2",
+        "avx2_fma",
+        "avx512",
+        "avx512_fma"
+      ],
+      "constraints": [
+        "packed_dsu_path_only",
+        "host_cpu_isa_support",
+        "skip_ineffectual_modes"
+      ]
+    },
+    {
+      "id": "cuda_ode_solver",
+      "choices": [
+        "fixed_tsit5",
+        "fixed_ck54"
+      ],
+      "constraints": [
+        "decomposed_rust_prepared_model",
+        "execution_mode_expanded_sparse",
+        "fixed_dt"
+      ]
+    },
+    {
+      "id": "cuda_rhs",
+      "choices": [
+        "direct",
+        "tiled"
+      ]
+    },
+    {
+      "id": "cuda_density_reduction",
+      "choices": [
+        false,
+        true
+      ],
+      "benchmark_source": "benchmarks/validate_cuda_periodic_reduction.py"
+    },
+    {
+      "id": "cuda_coefficient_sharing",
+      "choices": [
+        "off",
+        "auto"
+      ]
+    },
+    {
+      "id": "cuda_hamiltonian_sharing",
+      "choices": [
+        "off",
+        "auto",
+        "on"
+      ],
+      "constraints": [
+        "direct_rhs",
+        "real_finite_separable_factors"
+      ]
+    },
+    {
+      "id": "cuda_precompute",
+      "choices": [
+        false,
+        true
+      ]
+    },
+    {
+      "id": "cuda_precompute_bytes",
+      "choices": [
+        128000000,
+        256000000
+      ],
+      "constraints": [
+        "relevant_when_precompute_true"
+      ]
+    },
+    {
+      "id": "cuda_block_size",
+      "choices": [
+        64,
+        128,
+        256,
+        512
+      ]
+    },
+    {
+      "id": "cuda_tile_size",
+      "choices": [
+        0,
+        16,
+        32
+      ],
+      "constraints": [
+        "tile_size_irrelevant_for_direct_rhs"
+      ]
+    },
+    {
+      "id": "cuda_batch_size",
+      "choices": [
+        128,
+        256,
+        512,
+        1024,
+        2048,
+        4096
+      ],
+      "note": "4096 requires memory preflight; 2048+ has no CU1 evidence yet"
+    },
+    {
+      "id": "cuda_graph_steps",
+      "choices": [
+        8,
+        16
+      ]
+    },
+    {
+      "id": "fixed_generator",
+      "choices": [
+        "dense_eig",
+        "periodic_lindblad_propagator"
+      ],
+      "constraints": [
+        "static_or_provably_periodic_generator",
+        "documented_api_restrictions"
+      ],
+      "dense_eig_screen": {
+        "routes": [
+          "CPU one-shot",
+          "CPU DenseLindbladSession reuse",
+          "CUDA evaluation"
+        ],
+        "gpu_batch_size_choices": [
+          8,
+          32,
+          128
+        ],
+        "cpu_session_workers": [
+          1,
+          4,
+          8
+        ],
+        "cpu_session_worker_policy": "1, 4, and all physical cores, deduplicated; this host has 8 physical cores",
+        "propagator_reduction_choices": [
+          true,
+          false
+        ],
+        "constraints": [
+          "static_decomposed_rust_prepared_model",
+          "fixed_parameters_and_execution_mode",
+          "CUDA_route_requires_available_device",
+          "record_factorization_separately"
+        ]
+      }
+    },
+    {
+      "id": "scan_api",
+      "choices": [
+        "initial_condition_scan",
+        "parameter_scan",
+        "grid_scan"
+      ],
+      "constraints": [
+        "rust_prepared_plan",
+        "native_cpu_ode_branch_five_native_solvers",
+        "also_cuda_ode_and_dense_eig_dispatch_routes"
+      ]
+    }
+  ],
+  "screening_policy": {
+    "mandatory_small_physical_fixture": "r0",
+    "mandatory_static_eigendecomposition_fixture": "r2_static",
+    "factorial_policy": "Use the finite staged design in the guide. Cover every library method family on compatible fixtures, screen independent options one at a time, then execute the specified compatibility-filtered interaction sets (including coefficient × Hamiltonian sharing); record all skips and not-applicable settings.",
+    "paired_repetitions_minimum": 3,
+    "interleave_candidates": true,
+    "warmup_before_timing": true,
+    "full_length_only_for_accuracy_passing_finalists": true,
+    "memory_preflight_before_cuda_batch_sweep": true
+  },
+  "metrics": [
+    "build_seconds",
+    "prepare_seconds",
+    "compile_warmup_seconds",
+    "solve_seconds",
+    "output_transfer_seconds",
+    "serialization_seconds",
+    "end_to_end_seconds",
+    "trajectories_per_second",
+    "parameter_state_rows_per_second",
+    "peak_gpu_bytes",
+    "peak_host_bytes",
+    "hamiltonian_nnz",
+    "rhs_edges",
+    "reachable_density_coordinates",
+    "full_density_coordinates",
+    "accuracy_gate",
+    "skip_reason",
+    "resolved_cpu_kernel",
+    "cuda_dt",
+    "reference_convergence",
+    "accuracy_thresholds"
+  ],
+  "accuracy_policy": {
+    "candidate_thresholds": {
+      "max_population_abs_error": 1e-05,
+      "max_density_entry_abs_error": 1e-05,
+      "trace_abs_error": 1e-08,
+      "minimum_density_eigenvalue": -1e-08,
+      "selected_observable_abs_error_scaled": 1e-05
+    },
+    "reference": "Rust dopri5 at abstol=1e-10,reltol=1e-8, confirmed against abstol=1e-12,reltol=1e-10; reference-to-reference difference must be <= one tenth of candidate threshold",
+    "fixed_step_convergence": "halve dt successively until adjacent refinements differ by <= one tenth of candidate threshold; then compare candidate output to converged reference",
+    "cuda_note": "CUDA accuracy is controlled by explicit dt, not ODE abstol/reltol",
+    "fallback": "If dopri5 is inapplicable, document an independent converged reference before screening",
+    "full_density_validation": "Run separate full-density validation solves for each measured production-output method; validation-only work is excluded from production timings and its time is reported separately.",
+    "validation_times": "Requested output times; each discontinuity t_b and t_b±epsilon_b when in range, with epsilon_b=1e-3 times the shorter adjacent discontinuity-free interval; each interval midpoint; initial and final endpoints.",
+    "discontinuous_reference": "Integrate reference in exact boundary-aligned intervals, passing terminal density into the next interval; apply equivalent boundary-resolved CPU candidate orchestration when the stepper does not clip switches; count CPU orchestration in timing. CUDA uses library switch clipping."
+  },
+  "compatibility_rules": [
+    "SciPy/Python integrations support full save-at output only. Reduced/final-only outputs are supported on the native CPU Rust ODE route and on CUDA/dense_eig routes where their APIs permit them.",
+    "Native CPU batch and grid ODE branches require Rust preparation and one of dopri5, tsit5, fixed_dopri5, fixed_rk2, fixed_rk4; batch/grid also dispatch to CUDA ODE and dense_eig routes.",
+    "CUDA ODE requires decomposed Rust preparation, execution_mode=expanded_sparse, solver=fixed_tsit5 or fixed_ck54, and fixed dt.",
+    "use_split_input_rhs is available on native CPU single, batch, and grid paths; compare only where it changes RHS execution.",
+    "CUDA density_reduction selects structured direct RHS; tiled RHS with density_reduction is unsupported as an independent combination.",
+    "CPU ISA kernel applies to packed D+S+U path only; skip or mark N/A for other execution modes, matrix/split RHS, Python, and CUDA.",
+    "dense_eig requires a static time-independent generator and decomposed Rust preparation; CPU/CUDA evaluation routes, reduced propagation, GPU batching and DenseLindbladSession reuse have separate setup/evaluation costs.",
+    "Periodic propagator requires provable commensurate periodicity; parameters and phase convention fixed; reduced map tied to initial support; no step_schedule or density_saveat."
+  ],
+  "interaction_design": {
+    "cuda_rhs_density_reduction": [
+      "direct_false",
+      "direct_true",
+      "tiled_false"
+    ],
+    "cuda_coefficient_hamiltonian_sharing": {
+      "factorial_combinations": [
+        {
+          "coefficient_sharing": "off",
+          "hamiltonian_sharing": "off"
+        },
+        {
+          "coefficient_sharing": "off",
+          "hamiltonian_sharing": "auto"
+        },
+        {
+          "coefficient_sharing": "auto",
+          "hamiltonian_sharing": "off"
+        },
+        {
+          "coefficient_sharing": "auto",
+          "hamiltonian_sharing": "auto"
+        }
+      ],
+      "repeat_with_density_reduction": [
+        false,
+        true
+      ],
+      "additional_gate_check": {
+        "hamiltonian_sharing": "on",
+        "coefficient_sharing": [
+          "off",
+          "auto"
+        ],
+        "direct_rhs_only": true
+      }
+    },
+    "cuda_precompute_budget": {
+      "precompute_false": "budget_not_applicable",
+      "precompute_true": [
+        128000000,
+        256000000
+      ]
+    }
+  }
+}

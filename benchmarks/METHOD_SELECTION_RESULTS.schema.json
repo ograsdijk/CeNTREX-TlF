@@ -1,0 +1,577 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OBE method-selection benchmark record",
+  "type": "object",
+  "required": [
+    "status",
+    "suite",
+    "fixture",
+    "method",
+    "environment",
+    "structure"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "measured",
+        "skipped"
+      ]
+    },
+    "suite": {
+      "type": "object",
+      "required": [
+        "name",
+        "schema_version",
+        "source_commit"
+      ],
+      "properties": {
+        "name": {
+          "const": "obe_method_selection"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "source_commit": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "timestamp_utc": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": true
+    },
+    "fixture": {
+      "type": "object",
+      "required": [
+        "id",
+        "model_commit",
+        "levels",
+        "initial_state_count"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "model_commit": {
+          "type": "string"
+        },
+        "levels": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "initial_state_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "switching": {
+          "type": "object"
+        },
+        "eom": {
+          "type": "object"
+        },
+        "envelope": {
+          "type": "object"
+        },
+        "scan_axes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "method": {
+      "type": "object",
+      "required": [
+        "family",
+        "name",
+        "settings"
+      ],
+      "properties": {
+        "family": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "settings": {
+          "type": "object",
+          "properties": {
+            "fixed_step": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": true
+        },
+        "compatibility": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "environment": {
+      "type": "object",
+      "required": [
+        "os",
+        "cpu",
+        "python",
+        "package_commit"
+      ],
+      "properties": {
+        "os": {
+          "type": "string"
+        },
+        "cpu": {
+          "type": "string"
+        },
+        "gpu": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cuda": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "python": {
+          "type": "string"
+        },
+        "rust_extension": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "package_commit": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "structure": {
+      "type": "object",
+      "required": [
+        "hamiltonian_nnz",
+        "rhs_edges",
+        "reachable_density_coordinates",
+        "full_density_coordinates"
+      ],
+      "properties": {
+        "hamiltonian_nnz": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rhs_edges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "decay_edges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reachable_density_coordinates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "full_density_coordinates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "coefficient_graph_nodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "shared_hamiltonian_components": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "timing": {
+      "type": "object",
+      "required": [
+        "build_seconds",
+        "prepare_seconds",
+        "solve_seconds",
+        "end_to_end_seconds",
+        "repetitions"
+      ],
+      "properties": {
+        "build_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "prepare_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "compile_warmup_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "solve_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "output_transfer_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "serialization_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "end_to_end_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "repetitions": {
+          "type": "object",
+          "required": [
+            "solve_seconds",
+            "end_to_end_seconds"
+          ],
+          "properties": {
+            "solve_seconds": {
+              "type": "array",
+              "minItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "end_to_end_seconds": {
+              "type": "array",
+              "minItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "median_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "minimum_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "maximum_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "trajectories_per_second": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "parameter_state_rows_per_second": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "peak_gpu_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "peak_host_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "validation": {
+      "type": "object",
+      "required": [
+        "accuracy_gate",
+        "reference",
+        "reference_convergence",
+        "accuracy_thresholds",
+        "validation_times_s",
+        "validation_only_full_density",
+        "validation_time_seconds",
+        "max_density_abs_error",
+        "max_population_abs_error",
+        "trace_error",
+        "minimum_eigenvalue",
+        "selected_observable_errors"
+      ],
+      "properties": {
+        "accuracy_gate": {
+          "type": "boolean"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "reference_convergence": {
+          "type": "object",
+          "required": [
+            "method",
+            "difference_to_tighter_reference",
+            "threshold_fraction"
+          ],
+          "properties": {
+            "method": {
+              "type": "string"
+            },
+            "difference_to_tighter_reference": {
+              "type": "number",
+              "minimum": 0
+            },
+            "threshold_fraction": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 0.1
+            }
+          },
+          "additionalProperties": true
+        },
+        "accuracy_thresholds": {
+          "type": "object",
+          "required": [
+            "max_population_abs_error",
+            "max_density_entry_abs_error",
+            "trace_abs_error",
+            "minimum_density_eigenvalue",
+            "selected_observable_abs_error_scaled"
+          ],
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "validation_times_s": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "number"
+          }
+        },
+        "validation_only_full_density": {
+          "const": true
+        },
+        "validation_time_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_density_abs_error": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_population_abs_error": {
+          "type": "number",
+          "minimum": 0
+        },
+        "trace_error": {
+          "type": "number",
+          "minimum": 0
+        },
+        "minimum_eigenvalue": {
+          "type": "number"
+        },
+        "selected_observable_errors": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "skip_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fixed_step_convergence": {
+          "type": "object",
+          "required": [
+            "dt_values_s",
+            "adjacent_refinement_difference",
+            "threshold_fraction"
+          ],
+          "properties": {
+            "dt_values_s": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "adjacent_refinement_difference": {
+              "type": "number",
+              "minimum": 0
+            },
+            "threshold_fraction": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 0.1
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "skip_reason": {
+      "type": "string"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "measured"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "method": {
+            "properties": {
+              "settings": {
+                "required": [
+                  "fixed_step"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "measured"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "timing",
+          "validation"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "skipped"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "skip_reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "measured"
+          },
+          "method": {
+            "properties": {
+              "settings": {
+                "properties": {
+                  "fixed_step": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "fixed_step"
+                ]
+              }
+            },
+            "required": [
+              "settings"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "method"
+        ]
+      },
+      "then": {
+        "properties": {
+          "validation": {
+            "required": [
+              "fixed_step_convergence"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}
