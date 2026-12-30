@@ -247,7 +247,9 @@ def compact_coupling_field(
     if isinstance(qn_compact, states.QuantumSelector):
         qn_compact = [qn_compact]
 
-    QN_compact = copy.deepcopy(QN)
+    # Bare copies: basis states are immutable, so only the component lists need
+    # to be independent of the input.
+    QN_compact = [states.CoupledState(state.data, remove_zero_amp_cpts=False) for state in QN]
     for qnc in qn_compact:
         indices_compact = states.get_indices_quantumnumbers(qnc, QN_compact)
         QN_compact = states.compact_QN_coupled_indices(QN_compact, indices_compact)

@@ -1,6 +1,8 @@
 import warnings
-from dataclasses import dataclass, replace
-from typing import Callable, Iterator, List, Optional, Sequence, Tuple, Union, cast
+from copy import copy
+from dataclasses import astuple, dataclass, fields, replace
+from functools import lru_cache
+from typing import Any, Callable, Iterator, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -170,6 +172,58 @@ class ReducedHamiltonian:
         yield self.H
 
 
+def _own_arrays(value: Any) -> Any:
+    """Copy of a cached Hamiltonian whose arrays the caller may modify."""
+    return replace(
+        value,
+        **{
+            field.name: getattr(value, field.name).copy()
+            for field in fields(value)
+            if isinstance(getattr(value, field.name), np.ndarray)
+        },
+    )
+
+
+@lru_cache(maxsize=8)
+def _X_construction(
+    Jmin: int, Jmax: int, constants: XConstants, spins: tuple[float, ...]
+) -> tuple[Any, Any, Hamiltonian, npt.NDArray[np.complex128]]:
+    """Field-independent parts of the X build; callers must not modify them."""
+    nuclear_spins = TlFNuclearSpins(*spins)
+    Js = np.arange(Jmin, Jmax + 1)
+    QN = generate_uncoupled_states_ground(Js=Js, nuclear_spins=nuclear_spins)
+    QNc = generate_coupled_states_ground(Js=Js, nuclear_spins=nuclear_spins)
+    H_X_uc = generate_uncoupled_hamiltonian_X(QN, constants=constants)
+    return QN, QNc, H_X_uc, generate_transform_matrix(QN, QNc)
+
+
+@lru_cache(maxsize=8)
+def _B_construction(
+    Jmin: int, Jmax: int, omega_basis: bool, constants: BConstants, spins: tuple[float, ...]
+) -> tuple[list[CoupledBasisState], Hamiltonian]:
+    """Field-independent parts of the B build; callers must not modify them."""
+    selector = QuantumSelector(
+        J=np.arange(Jmin, Jmax + 1),
+        P=None if omega_basis else [-1, 1],
+        Ω=[-1, 1] if omega_basis else 1,
+    )
+    QN_B = list(generate_coupled_states_B(selector, nuclear_spins=TlFNuclearSpins(*spins)))
+    return QN_B, generate_coupled_hamiltonian_B(QN_B, constants=constants)
+
+
+def _reduce_to_states(
+    dressed: Sequence[CoupledState],
+    H: npt.NDArray[np.complex128],
+    selected: Sequence[CoupledState],
+    stol: float,
+) -> tuple[List[CoupledState], npt.NDArray[np.complex128]]:
+    """Clean the selected dressed states and pick out their Hamiltonian block."""
+    index = {id(state): i for i, state in enumerate(dressed)}
+    rows = np.array([index[id(state)] for state in selected], dtype=int)
+    states = [state.remove_small_components(stol) for state in selected]
+    return states, np.asarray(H)[np.ix_(rows, rows)].astype(complex)
+
+
 def generate_reduced_X_hamiltonian(
     X_states_approx: Sequence[CoupledBasisState],
     E: npt.NDArray[np.floating] = np.array([0.0, 0.0, 0.0]),
@@ -225,21 +279,20 @@ def generate_reduced_X_hamiltonian(
     _Jmax = max([gs.J for gs in X_states_approx]) + 2 if Jmax is None else Jmax
     _validate_construction_bounds(X_states_approx, _Jmin, _Jmax, minimum=0)
 
-    QN = generate_uncoupled_states_ground(
-        Js=np.arange(_Jmin, _Jmax + 1), nuclear_spins=nuclear_spins
-    )
-    QNc = generate_coupled_states_ground(
-        Js=np.arange(_Jmin, _Jmax + 1), nuclear_spins=nuclear_spins
+    # Independent of the fields, so shared between builds. The constants are copied
+    # because the cache key must not change with the caller's (mutable) object.
+    QN, QNc, H_X_cached, S_cached = _X_construction(
+        int(_Jmin), int(_Jmax), copy(constants), astuple(nuclear_spins)
     )
     H_X_uc: Optional[Hamiltonian] = None
     if H_func is None:
-        H_X_uc = generate_uncoupled_hamiltonian_X(QN, constants=constants)
+        H_X_uc = _own_arrays(H_X_cached)
         H_X_uc_func = generate_uncoupled_hamiltonian_X_function(H_X_uc)
     else:
         H_X_uc_func = H_func
 
     if transform is None:
-        S_transform = generate_transform_matrix(QN, QNc)
+        S_transform = S_cached.copy()
     else:
         if transform.shape != (len(QN), len(QN)):
             raise ValueError(
@@ -279,13 +332,7 @@ def generate_reduced_X_hamiltonian(
         V=H_diagonalized.V,
         # V_ref=H_diagonalized.V_ref_,
     )
-    ground_states = [gs.remove_small_components(stol) for gs in ground_states]
-
-    H_X_red = reduced_basis_hamiltonian(
-        [qn.remove_small_components(stol) for qn in QN_diag],
-        H_diagonalized.H,
-        ground_states,
-    )
+    ground_states, H_X_red = _reduce_to_states(QN_diag, H_diagonalized.H, ground_states, stol)
 
     return ReducedHamiltonian(
         H=H_X_red,
@@ -294,7 +341,7 @@ def generate_reduced_X_hamiltonian(
         QN_construct=list(QNc),
         hamiltonian=H_X_uc,
         transform=S_transform,
-        QN_pretransform=cast(Sequence[UncoupledBasisState], QN),
+        QN_pretransform=cast(Sequence[UncoupledBasisState], QN.copy()),
     )
 
 
@@ -356,20 +403,21 @@ def generate_reduced_B_hamiltonian(
 
     # check basis
     if all([qn.basis == Basis.CoupledP for qn in B_states_approx]):
-        qn_select = QuantumSelector(J=np.arange(_Jmin, _Jmax + 1), P=[-1, 1], Ω=1)
+        pass
     elif all([qn.basis == Basis.CoupledΩ for qn in B_states_approx]):
-        qn_select = QuantumSelector(J=np.arange(_Jmin, _Jmax + 1), P=None, Ω=[-1, 1])
         omega_basis_flag = True
     else:
         raise TypeError(
             "B_states_approx basis invalid, CoupledP or CoupledΩ are allowed, not "
             f"{B_states_approx[0].basis}"
         )
-    QN_B = list(generate_coupled_states_B(qn_select, nuclear_spins=nuclear_spins))
+    QN_B, H_B_cached = _B_construction(
+        int(_Jmin), int(_Jmax), omega_basis_flag, copy(constants), astuple(nuclear_spins)
+    )
 
     H_B: Optional[Hamiltonian] = None
     if H_func is None:
-        H_B = generate_coupled_hamiltonian_B(QN_B, constants=constants)
+        H_B = _own_arrays(H_B_cached)
         H_B_func = generate_coupled_hamiltonian_B_function(H_B)
     else:
         H_B_func = H_func
@@ -397,18 +445,13 @@ def generate_reduced_B_hamiltonian(
             ),
             SyntaxWarning,
         )
-        excited_states = [es.remove_small_components(stol) for es in QN_B_diag]
+        excited_states = QN_B_diag
     else:
         excited_states = find_exact_states(
             [1 * e for e in B_states_approx], QN_B, QN_B_diag, V=H_diagonalized.V
         )
-        excited_states = [es.remove_small_components(stol) for es in excited_states]
 
-    H_B_red = reduced_basis_hamiltonian(
-        [qn.remove_small_components(stol) for qn in QN_B_diag],
-        H_diagonalized.H,
-        excited_states,
-    )
+    excited_states, H_B_red = _reduce_to_states(QN_B_diag, H_diagonalized.H, excited_states, stol)
 
     return ReducedHamiltonian(
         H=H_B_red,
@@ -527,6 +570,7 @@ def generate_total_reduced_hamiltonian(
     H_func_B: Optional[Callable] = None,
     use_omega_basis: bool = True,
     B_hamiltonian_omega: ReducedHamiltonian | None = None,
+    B_states_parity: Optional[List[CoupledState]] = None,
 ) -> ReducedHamiltonianTotal:
     """
     Generate the total reduced hamiltonian for all X and B states in X_states_approx and
@@ -584,6 +628,10 @@ def generate_total_reduced_hamiltonian(
                                             generate_reduced_hamiltonian_transitions).
                                             Only used when use_omega_basis is True and
                                             H_func_B is None. Defaults to None.
+        B_states_parity (Optional[List[CoupledState]]): The states of
+                                            B_hamiltonian_omega in the parity basis,
+                                            cleaned with the same stol, if already
+                                            available. Defaults to None.
 
     Returns:
         ReducedHamiltonian: Dataclass holding the X states, B states, total states,
@@ -650,9 +698,13 @@ def generate_total_reduced_hamiltonian(
             )
 
     if len(B_states_approx) and use_omega_basis and B_states_approx[0].basis == Basis.CoupledP:
-        excited_states = [
-            qn.transform_to_parity_basis().remove_small_components(stol) for qn in H_B_red.QN_basis
-        ]
+        if B_states_parity is not None and H_B_red is B_hamiltonian_omega:
+            excited_states = B_states_parity
+        else:
+            excited_states = [
+                qn.transform_to_parity_basis().remove_small_components(stol)
+                for qn in H_B_red.QN_basis
+            ]
 
         excited_states_reduced = _match_excited_states(B_states_approx, excited_states)
 
@@ -901,4 +953,5 @@ def generate_reduced_hamiltonian_transitions(
         H_func_B=H_func_B,
         use_omega_basis=use_omega_basis,
         B_hamiltonian_omega=B_hamiltonian_omega if use_omega_basis else None,
+        B_states_parity=dressed_states_parity if B_hamiltonian_omega is not None else None,
     )

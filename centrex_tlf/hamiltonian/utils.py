@@ -58,11 +58,9 @@ def matrix_to_states(V, QN):
         index = np.argmax(np.abs(state_vector))
         state_vector = state_vector * np.sign(state_vector[index])
 
-        data = []
-
-        # get data in correct format for initializing state object
-        for j, amp in enumerate(state_vector):
-            data.append((amp, QN[j]))
+        # get data in correct format for initializing state object; the state
+        # classes drop zero amplitudes, so only visit the others
+        data = [(state_vector[j], QN[j]) for j in np.flatnonzero(state_vector)]
 
         # store the state in the list
         if isinstance(QN[0], CoupledBasisState):

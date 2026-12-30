@@ -1424,3 +1424,88 @@ def test_diagonal_reality_check_is_relative(gpu, residue, valid):
     else:
         with pytest.raises(RuntimeError, match="diagonal is not real"):
             solve()
+
+
+def reduction_model(levels=3):
+    """Two driven levels, one decay-only level and optional spectator levels."""
+    omega, delta = smp.symbols("omega delta", real=True)
+    h = smp.zeros(levels)
+    h[0, 1], h[1, 0], h[1, 1] = omega / 2, omega / 2, -delta
+    c = np.zeros((2, levels, levels), complex)
+    c[0, 0, 1], c[1, 2, 1] = np.sqrt(0.3), np.sqrt(0.2)
+    p = lindblad.prepare_lindblad_problem(
+        SimpleNamespace(H_symbolic=h, C_array=c), dict(omega=1.2, delta=0.4)
+    )
+    rho = np.zeros((levels, levels), complex)
+    rho[0, 0] = 1.0
+    return p, rho
+
+
+@pytest.mark.parametrize(
+    "levels,slot,options,full_support,reduced",
+    [
+        (3, "delta", {}, False, False),  # 4 of 6 coordinates: tiled kernel is faster
+        (5, "delta", {}, False, True),  # 4 of 15 coordinates
+        (3, "delta", dict(coupling_precision="single"), False, True),
+        (3, "delta", dict(rhs="direct"), False, True),
+        (3, "omega", dict(hamiltonian_sharing="on"), False, True),  # shared component
+        (3, "delta", dict(rhs="direct", coupling_precision="single"), True, False),
+        (5, "delta", dict(density_reduction=False), False, False),
+        (3, "delta", dict(density_reduction=True), False, True),
+    ],
+)
+def test_automatic_density_reduction_choice(gpu, levels, slot, options, full_support, reduced):
+    p, rho = reduction_model(levels)
+    if full_support:
+        rho = np.full((levels, levels), 0.05, complex)
+        np.fill_diagonal(rho, 1 / levels)
+
+    def solve(**extra):
+        return lindblad.parameter_scan(
+            p,
+            rho,
+            (0.0, 0.4),
+            parameter_slots=[slot],
+            parameter_batch=np.linspace(0.2, 1.5, 6)[:, None],
+            evolution_device="cuda",
+            solver="fixed_tsit5",
+            dt=0.002,
+            output="full",
+            collect_stats=True,
+            cuda_options=CudaSolverOptions(**{**options, **extra}),
+        )
+
+    got = solve()
+    chunk = got.solver_stats["chunks"][0]
+    if slot == "omega":
+        assert chunk["shared_hamiltonian_components"] == 1
+    assert chunk["density_reduction"] is got.metadata["density_reduction"] is reduced
+    assert (chunk["retained_density_pairs"] < chunk["full_density_pairs"]) == reduced
+    np.testing.assert_allclose(
+        got.values,
+        solve(density_reduction=False).values,
+        rtol=0,
+        atol=1e-13 if "coupling_precision" not in options else 5e-7,
+    )
+
+
+def test_reduced_session_reuses_workspace_inside_support(gpu):
+    p, rho = reduction_model(5)
+    other = np.diag([0.0, 1.0, 0.0, 0.0, 0.0]).astype(complex)
+    outside = np.diag([0.0, 0.0, 0.0, 1.0, 0.0]).astype(complex)
+    kwargs = dict(evolution_device="cuda", solver="fixed_tsit5", dt=0.002, output="full")
+    with lindblad.CudaLindbladSession(p) as session:
+        for state, hits in ((rho, 0), (other, 1), (outside, 0), (rho, 0)):
+            ref = lindblad.solve_lindblad_batch(p, state[None], (0.0, 0.2), **kwargs)
+            got = lindblad.solve_lindblad_batch(
+                p, state[None], (0.0, 0.2), cuda_session=session, **kwargs
+            )
+            np.testing.assert_allclose(got.values, ref.values, rtol=0, atol=1e-15)
+            assert got.metadata["cuda_workspace_hits"] == hits
+
+
+def test_density_reduction_option_values():
+    assert CudaSolverOptions().density_reduction == "auto"
+    for bad in ("on", 1, None):
+        with pytest.raises(ValueError, match="density_reduction"):
+            CudaSolverOptions(density_reduction=bad)

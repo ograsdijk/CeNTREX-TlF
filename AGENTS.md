@@ -143,7 +143,7 @@ photons = result.values.reshape(-1, 801)[:, -1].real   # integrated photons per 
 ```
 
 This drive is static, so `solver="dense_eig"` gives the same photon numbers (to 1.5e-11)
-about 11× faster; see Performance. `dopri5` is shown because it also covers
+more than 10× faster; see Performance. `dopri5` is shown because it also covers
 time-dependent drives.
 
 Everything used above is re-exported from `centrex_tlf.lindblad` directly; the deeper import paths
@@ -400,28 +400,28 @@ Capabilities that already exist — check here before building something new.
   **no `execution_mode` argument**. `tsit5` is a reasonable alternative.
 - **For a static drive, use `solver="dense_eig"`.** "Static" means nothing in the problem
   depends on time: constant Rabi rates and polarizations, no beam profile, no switching.
-  The recipe above is static, and its 380-point scan takes 2.7 s with `dense_eig` and
-  `parallel=True`, 8 s with `parallel=False` (21 ms per point with 801 save points, 16 ms
-  with `output_when="final"`), against 30 s for `dopri5` on 16 logical cores, with photon
+  A 29-level, 380-point scan like the recipe's takes 1.1 to 1.3 s with `dense_eig` and
+  `parallel=True` against 14 to 19 s for `dopri5` on 8 cores (16 logical), with photon
   numbers agreeing to 1.5e-11. It is a drop-in change: `dt`, `reltol` and `abstol` are
   accepted and ignored. The explicit solvers are slow here because their step is pinned
   to ~2 ns by stability (coherences oscillating at the detuning plus the B-state
   splittings), whatever the tolerance: `dopri5` takes ~46 000 steps per trajectory at
   `reltol=1e-7` and at `1e-4` alike.
-- `dense_eig` is not always faster. On an 11-level system with 40 401 grid points it took
-  43 s against a few seconds for `dopri5`, whose steps are cheap there
-  (`examples/lindblad/r0_f2_batch_grid_scan.ipynb`). It pays off with more levels or a wide
-  detuning range.
+- `dense_eig` is not always faster. Its cost does not depend on the interaction time, while
+  `dopri5` takes proportionally more steps. Measured with `parallel=True`, `dopri5` against
+  `dense_eig`: 11 levels, 40 401 points, 20 µs, 1.4 vs 0.4 s; 17 levels, 5000 points, 2.0 vs
+  0.4 s for 20 µs and 10 vs 0.4 s for 109 µs; 29 levels, 380 points, 4.0 vs 1.0 s and 19 vs
+  1.1 s; 38 levels, 200 points, 2.2 vs 3.0 s and 11 vs 2.7 s. Prefer `dopri5` only for large
+  systems (38 levels and up) over short interactions.
 - **Check the tolerance when polarizations switch.** With square-wave microwave switching
   (rotational cooling, 200 µs) `reltol=1e-3` left 0.55% of the population outside J=0 where the
   converged answer is 0.17%. `reltol=1e-6, abstol=1e-8` is within 1.3e-5 at 4x the solve time.
-- `parallel=True` with `dense_eig` starts a process pool, which costs ~1.5 s before the
-  first point (one package import per worker, done concurrently). Use it when the serial
-  scan would take longer than ~3 s, roughly 150 points; what decides that is the total
-  work, not the number of initial states. Measured, serial against parallel: 32 points ×
-  1 state, 0.5 vs 1.6 s; 380 points × 1 state, 5.9 vs 2.2 s; 32 points × 1000 states,
-  1.0 vs 1.9 s; 380 points × 1000 states, 12.3 vs 7.6 s. To pay the start-up once across
-  several calls, hold a `DenseLindbladSession` and pass `dense_session=`.
+- `dense_eig` CPU scans run on native threads, so there is no start-up cost, no main guard is
+  needed, and `parallel=True` pays off for small scans too. It uses SciPy's own LAPACK.
+  `solver_stats["backend"]` is `"rust"`, or `"python"` for the slower process-based path. That
+  path is used for `evolution_device="cuda"`, with a `dense_session`, and when the extension or
+  SciPy lacks the routines; it needs a main guard on Windows. Do not pass a `dense_session` for
+  CPU scans: it is slower than the default.
 - Extra initial states are almost free with `dense_eig`
   (`grid_scan(..., rho0=None, rho0_batch=...)`): one parameter point takes 0.04 s for 1
   or for 1000 initial states and 0.8 s for 20 000. A parameter point costs 15–35 ms
@@ -464,10 +464,10 @@ Capabilities that already exist — check here before building something new.
   both default to True. These choices carry through batch/grid payloads.
   See `benchmarks/rust_specialized_rhs_results/PREPARED_HAMILTONIAN_INTEGRATION.md`.
 - Cache expensive rebuilds with `@lru_cache` keyed on **integer grid indices**, not floats.
-- Cost anchor (29-level system, 109 µs trajectory, 8-core laptop): ~0.2 s per OBE build,
+- Cost anchor (29-level system, 109 µs trajectory, 8-core laptop): ~0.1 s per OBE build,
   ~10 ms for `prepare_lindblad_problem`, ~85 ms per trajectory with `dopri5`, so ~32 s
   for a 380-point detuning spectrum with `parallel=True` (one trajectory alone is ~0.7 s
-  on one core). With `dense_eig` the same spectrum takes ~8 s on one core and ~2.7 s
+  on one core). With `dense_eig` the same spectrum takes ~8 s on one core and ~1.2 s
   with `parallel=True`. `import centrex_tlf` takes ~1.0 s; pandas and matplotlib are
   loaded on first use, not at import.
   Builds scale with the system: 0.1–0.5 s for 30–70 levels, polarization switching at the
@@ -488,8 +488,16 @@ Capabilities that already exist — check here before building something new.
   agrees with sympy to 5e-16 up to J = 20 and 5e-15 at J = 40. The X and B Hamiltonian
   builders in Rust use the same Rust code at every J, with no sympy cut-off: its error
   for these symbols is ~1e-12 at J = 100 and ~1e-9 at J = 2000.
-- Anything that changes the coupling matrix (polarization, E field) needs a rebuild. Detuning,
-  Rabi rate and other runtime parameters do not — put them in the same `grid_scan`.
+- A new E or B field needs a rebuild. Detuning, Rabi rate and other runtime parameters do
+  not — put them in the same `grid_scan`.
+- **A polarization scan does not need rebuilds.** Build once with the basis polarizations,
+  `polarizations=[[pol_X, pol_Z]]`, bind each symbol in `system.polarization_symbols[0]` to its
+  own parameter, and scan the amplitudes (`cos θ`, `sin θ`; complex values are allowed with
+  `params.complex`). At fixed light intensity keep `rabi = field * abs(main_coupling)` of that
+  one build. Checked against a build per angle in `tests/lindblad/test_build_reuse.py`.
+- Do not reuse the structure of a build at another field: between 100 and 295 V/cm in 5 V/cm
+  steps, P(2) F1'=3/2 F'=1 has 13 different sets of retained couplings and decays, and
+  R(2) F1'=7/2 F'=3 has 31.
 - On-disk caching convention: the filename encodes
   the physics and solver settings plus a `_v1` version bump, and the `.npz` carries a scalar
   `cache_version` plus every parameter needed to invalidate it, along with timings.
@@ -506,8 +514,8 @@ Capabilities that already exist — check here before building something new.
 - `grid_scan(..., rho0=None, rho0_batch=initial_states)` solves independent
   populations at every parameter point. Result ordering is parameter point,
   then initial state; metadata records the initial-state count.
-- CPU scans use physical-core process counts by default (or explicit `threads`)
-  and one BLAS thread per worker. Use a main guard for parallel Windows scripts.
+- CPU scans use one native thread per logical CPU by default (or explicit `threads`, or
+  `RAYON_NUM_THREADS`) with one BLAS thread each.
 - `prepare_dense_lindblad_propagator` exposes factorization reuse and full density
   reconstruction. Exact reachability/sink reduction is checked; use `reduce=False`
   if later initial coherences may lie outside the reduced subspace.
@@ -554,10 +562,10 @@ Capabilities that already exist — check here before building something new.
 
 ## Optional CUDA ODE solver
 
-- Opt-in exact CUDA coordinate reduction: `CudaSolverOptions(density_reduction=True)`
-  (default False), compact structured direct RHS, full-density reconstruction,
-  and all existing outputs/integrals. No magnitude cutoff; support is recomputed
-  for each initial batch chunk. May be slower if little support is removed.
+- Exact CUDA coordinate reduction: `CudaSolverOptions(density_reduction="auto")` (default)
+  skips coordinates that stay exactly zero when that is expected to be faster; `True` and
+  `False` force it. No magnitude cutoff, all outputs supported, results equal to rounding.
+  Support is recomputed for each initial batch chunk.
 - Opt-in periodic maps: `prepare_periodic_lindblad_propagator(prepared, period,
   rho0_batch=..., dt=..., parameter_values=...)`, then `.evaluate(initial_states,
   times, t0=...)` or `.density_matrices(...)`. Fixed periodic generator only;
@@ -576,9 +584,8 @@ Capabilities that already exist — check here before building something new.
   Affine polarization-switch boundaries are clipped automatically. Declare other
   jumps with `CudaSolverOptions(discontinuities=[...])`.
 - `density_saveat=[...]` saves additional packed full-density snapshots in result
-  metadata independently of the population/photon output grid. All density
-  coordinates are evolved by default even with photon-only output; exact
-  coordinate reduction is separately opt-in.
+  metadata independently of the population/photon output grid. Photon-only output
+  does not reduce the evolved coordinates; `density_reduction` does.
 - No terminal events or sampled quadrature. Prescribed `step_schedule` is supported.
   See README_OBE_SOLVER.md and benchmarks/CUDA_LIBRARY_INTEGRATION.md.
 - CUDA coefficient/H sharing is controlled independently with

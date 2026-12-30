@@ -1,3 +1,4 @@
+from functools import lru_cache
 from typing import TYPE_CHECKING, List, Optional, Sequence
 
 import numpy as np
@@ -66,6 +67,18 @@ def _reduce_for_branching(state: states.CoupledState, tol: float) -> states.Coup
     return hamiltonian.to_omega_basis(state.remove_small_components(tol=tol))
 
 
+@lru_cache(maxsize=1_000_000)
+def _cartesian_ED_ME(
+    bra: states.CoupledBasisState, ket: states.CoupledBasisState
+) -> tuple[complex, complex, complex]:
+    """Matrix elements of one basis-state pair for x, y and z polarization."""
+    x, y, z = (
+        hamiltonian.ED_ME_coupled(bra, ket, pol_vec=pol, rme_only=False)
+        for pol in _CARTESIAN_POLARIZATIONS
+    )
+    return x, y, z
+
+
 def _branching_ratios_reduced(
     excited_reduced: states.CoupledState,
     ground_states_reduced: Sequence[states.CoupledState],
@@ -78,25 +91,27 @@ def _branching_ratios_reduced(
     selection rules make exactly zero before the cached lookup.
     """
     strengths = np.zeros(len(ground_states_reduced), dtype=np.float64)
-    ED_ME_coupled = hamiltonian.ED_ME_coupled
-    pol_x, pol_y, pol_z = _CARTESIAN_POLARIZATIONS
-    excited_data = excited_reduced.data
+    excited_data = [
+        (amp, ket, ket.J, ket.F, ket.mF, ket.Omega) for amp, ket in excited_reduced.data
+    ]
     for idg, ground_reduced in enumerate(ground_states_reduced):
         me_x = me_y = me_z = 0j
         for amp_bra, bra in ground_reduced.data:
             amp_bra_conj = amp_bra.conjugate()
-            for amp_ket, ket in excited_data:
-                if (
-                    abs(bra.J - ket.J) > 1
-                    or abs(bra.mF - ket.mF) > 1
-                    or abs(bra.F - ket.F) > 1
-                    or abs(bra.Omega - ket.Omega) > 1
+            J, F, mF, Omega = bra.J, bra.F, bra.mF, bra.Omega
+            for amp_ket, ket, J_ket, F_ket, mF_ket, Omega_ket in excited_data:
+                if not (
+                    -1 <= mF - mF_ket <= 1
+                    and -1 <= J - J_ket <= 1
+                    and -1 <= F - F_ket <= 1
+                    and -1 <= Omega - Omega_ket <= 1
                 ):
                     continue
                 weight = amp_bra_conj * amp_ket
-                me_x += weight * ED_ME_coupled(bra, ket, pol_vec=pol_x, rme_only=False)
-                me_y += weight * ED_ME_coupled(bra, ket, pol_vec=pol_y, rme_only=False)
-                me_z += weight * ED_ME_coupled(bra, ket, pol_vec=pol_z, rme_only=False)
+                x, y, z = _cartesian_ED_ME(bra, ket)
+                me_x += weight * x
+                me_y += weight * y
+                me_z += weight * z
         strengths[idg] = sum(abs(me) ** 2 for me in (me_x, me_y, me_z))
 
     total_strength = strengths.sum()
