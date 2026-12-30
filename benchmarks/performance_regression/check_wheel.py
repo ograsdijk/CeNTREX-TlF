@@ -77,6 +77,7 @@ q = lb.grid_scan(
     solver="dense_eig",
     output="populations",
     parallel=False,
+    collect_stats=True,
 )
 np.testing.assert_allclose(q.values[0].reshape(-1), r.packed_y[-1, :6], atol=1e-8)
 # The slower Python path would give the same numbers, so check which one ran.
