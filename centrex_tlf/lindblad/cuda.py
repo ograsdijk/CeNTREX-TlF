@@ -81,10 +81,12 @@ class CudaSolverOptions:
 
     ``density_saveat`` optionally saves full packed density snapshots in result
     metadata while the main output is populations, photons, or selected entries.
-    ``density_reduction=True`` computes exact reachable complex coordinates per
-    chunk, compacts the ODE buffers and selects the structured direct kernel.
-    Omitted coordinates reconstruct as zero. The default is False; benchmark
-    before enabling it when little support can be removed.
+    ``density_reduction`` evolves only the exact reachable complex coordinates
+    of each chunk with the structured direct kernel. Omitted coordinates
+    reconstruct as zero. The default ``"auto"`` does this when it is expected to
+    be faster: with single-precision couplings, when at most half of the
+    coordinates are reachable, with ``rhs="direct"``, or when it makes the
+    shared-component kernel available. ``True`` and ``False`` force either path.
     No RC geometry, modulation frequency, or beam envelope is hard-coded.
 
     ``coefficient_sharing`` and ``hamiltonian_sharing`` default to ``"auto"``;
@@ -123,7 +125,7 @@ class CudaSolverOptions:
     discontinuities: Any = None
     step_schedule: Any = ()
     density_saveat: Any = ()
-    density_reduction: bool = False
+    density_reduction: bool | str = "auto"
     coefficient_sharing: str = "auto"
     hamiltonian_sharing: str = "auto"
     rhs_specialization: str = "auto"
@@ -137,8 +139,8 @@ class CudaSolverOptions:
                 raise ValueError(f"CUDA {name} must be one of {sorted(choices)}")
         if self.coupling_precision not in ("double", "single"):
             raise ValueError("CUDA coupling_precision must be 'double' or 'single'")
-        if not isinstance(self.density_reduction, bool):
-            raise ValueError("CUDA density_reduction must be a bool")
+        if not isinstance(self.density_reduction, bool) and self.density_reduction != "auto":
+            raise ValueError("CUDA density_reduction must be 'auto', True or False")
         for name in [
             "batch_size",
             "block_size",
@@ -450,9 +452,22 @@ class _Integrator:
             single_couplings,
             tile_kernel,
         )
+        from ._cuda_sharing import CoefficientProgram
         from ._density_support import reachable_upper
 
-        self.cp, self.options, self.solver = cp, options, solver
+        def lower(options: CudaSolverOptions) -> CoefficientProgram:
+            return CoefficientProgram(
+                prepared,
+                compiler,
+                parameters,
+                varied,
+                model,
+                grid,
+                options,
+                CK_C if solver == "fixed_ck54" else TS_C,
+            )
+
+        self.cp, self.solver = cp, solver
         self._specialized_kernel = None
         self._specialized_pending = None
         self._rhs_stage = -1
@@ -460,10 +475,34 @@ class _Integrator:
         self._specialization = {"kernel": "generic", "reason": "not_prepared"}
         self.B, self.n = len(packed), prepared.layout.n
         upper_count = self.n * (self.n + 1) // 2
+        program = None
+        reduce = options.density_reduction
         active = (
-            reachable_upper(prepared, packed, model)
-            if options.density_reduction
-            else np.arange(upper_count)
+            np.arange(upper_count) if reduce is False else reachable_upper(prepared, packed, model)
+        )
+        if reduce == "auto":
+            reduce = len(active) < upper_count and (
+                options.coupling_precision == "single"
+                or options.rhs == "direct"
+                or 2 * len(active) <= upper_count
+            )
+            used = np.any(model[0] != 0, axis=1)
+            if (
+                not reduce
+                and len(active) < upper_count
+                and options.hamiltonian_sharing != "off"
+                and np.any(varied & used)
+            ):
+                # A shared component needs the direct kernel, which outweighs
+                # the tiled kernel even when most coordinates are reachable.
+                program = lower(replace(options, rhs="direct", density_reduction=True))
+                reduce = program.component_model is not None
+                program = program if reduce else None
+            if not reduce:
+                active = np.arange(upper_count)
+        # Keep the optimized H/decay split and compact ODE stage buffers.
+        self.options = options = replace(
+            options, density_reduction=reduce, rhs="direct" if reduce else options.rhs
         )
         remap = np.full(upper_count, -1, dtype=np.int32)
         remap[active] = np.arange(len(active))
@@ -471,8 +510,6 @@ class _Integrator:
         self.P = self.B * self.upper_count
         prefix = ""
         if options.density_reduction:
-            # Keep the optimized H/decay split and compact ODE stage buffers.
-            self.options = options = replace(options, rhs="direct")
             storage = "__constant__" if remap.nbytes <= 48_000 else "const"
             prefix = (
                 f"#define REDUCED_PAIRS {len(active)}\n"
@@ -493,18 +530,7 @@ class _Integrator:
         shared_limit = cp.cuda.runtime.getDeviceProperties(options.device_id)["sharedMemPerBlock"]
         if 16 * self.n * self.tile > shared_limit:
             self.tile = 0
-        from ._cuda_sharing import CoefficientProgram
-
-        self.program = program = CoefficientProgram(
-            prepared,
-            compiler,
-            parameters,
-            varied,
-            model,
-            grid,
-            options,
-            CK_C if solver == "fixed_ck54" else TS_C,
-        )
+        self.program = program = program or lower(options)
         compiler = program.compiler
         self.components = program.component_model is not None
         if self.components:
@@ -654,8 +680,8 @@ class _Integrator:
     ) -> bool:
         """Refresh data in place. Captured graphs reference the original allocations."""
         if not np.array_equal(self._packed_snapshot, packed):
-            if self.options.density_reduction:
-                # The generated remapping depends on reachable initial support.
+            if np.any(packed[:, self._packed_indices < 0] != 0):
+                # The generated remapping is closed only for this initial support.
                 return False
             self.initial.set(self._initial_host(packed))
             self._packed_snapshot = packed.copy()
@@ -1367,7 +1393,7 @@ def _solve_cuda_batch_impl(
                     coupling_precision=options.coupling_precision,
                     diagonal_stage_reuse=g._reuse_diagonal,
                     block_size=g.options.block_size,
-                    density_reduction=options.density_reduction,
+                    density_reduction=g.options.density_reduction,
                     retained_density_pairs=g.upper_count,
                     full_density_pairs=n * (n + 1) // 2,
                     setup_seconds=setup_s,
@@ -1393,7 +1419,7 @@ def _solve_cuda_batch_impl(
         evolution_device="cuda",
         fixed_step=True,
         error_control=False,
-        density_reduction=options.density_reduction,
+        density_reduction=any(item["density_reduction"] for item in stats),
     )
     if session is not None:
         meta["cuda_workspace_hits"] = sum(item["workspace_reused"] for item in stats)

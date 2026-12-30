@@ -554,10 +554,10 @@ Capabilities that already exist — check here before building something new.
 
 ## Optional CUDA ODE solver
 
-- Opt-in exact CUDA coordinate reduction: `CudaSolverOptions(density_reduction=True)`
-  (default False), compact structured direct RHS, full-density reconstruction,
-  and all existing outputs/integrals. No magnitude cutoff; support is recomputed
-  for each initial batch chunk. May be slower if little support is removed.
+- Exact CUDA coordinate reduction: `CudaSolverOptions(density_reduction="auto")` (default)
+  skips coordinates that stay exactly zero when that is expected to be faster; `True` and
+  `False` force it. No magnitude cutoff, all outputs supported, results equal to rounding.
+  Support is recomputed for each initial batch chunk.
 - Opt-in periodic maps: `prepare_periodic_lindblad_propagator(prepared, period,
   rho0_batch=..., dt=..., parameter_values=...)`, then `.evaluate(initial_states,
   times, t0=...)` or `.density_matrices(...)`. Fixed periodic generator only;
@@ -576,9 +576,8 @@ Capabilities that already exist — check here before building something new.
   Affine polarization-switch boundaries are clipped automatically. Declare other
   jumps with `CudaSolverOptions(discontinuities=[...])`.
 - `density_saveat=[...]` saves additional packed full-density snapshots in result
-  metadata independently of the population/photon output grid. All density
-  coordinates are evolved by default even with photon-only output; exact
-  coordinate reduction is separately opt-in.
+  metadata independently of the population/photon output grid. Photon-only output
+  does not reduce the evolved coordinates; `density_reduction` does.
 - No terminal events or sampled quadrature. Prescribed `step_schedule` is supported.
   See README_OBE_SOLVER.md and benchmarks/CUDA_LIBRARY_INTEGRATION.md.
 - CUDA coefficient/H sharing is controlled independently with

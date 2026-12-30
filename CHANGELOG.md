@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Performance
+
+- `CudaSolverOptions(density_reduction="auto")` is the new default; it was `False`. CUDA solves
+  now skip density-matrix coordinates that stay exactly zero when that is expected to be faster:
+  1.1 to 1.9x in double and 1.1 to 2.7x in single precision for the reduced cases at 512 to 1,024
+  trajectories. Results agree to rounding. `False` restores the previous path, and `metadata` and
+  chunk statistics report what was used.
+- A CUDA session with density reduction keeps its workspace when new initial states stay inside
+  the reachable set.
+
 ## 0.4.3
 
 Includes the changes prepared as 0.4.2, which was not published. The B-state constants are

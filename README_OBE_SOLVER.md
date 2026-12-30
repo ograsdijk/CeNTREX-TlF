@@ -525,9 +525,9 @@ There is no automatic step-size or error controller. CPU defaults remain unchang
 The implementation uses separate real/imaginary packed density arrays, an exact
 sparse Hamiltonian commutator and structured decay, tiled products, CUDA graphs,
 and optional precomputation of common drive waveforms. Hamiltonians are shared
-across trajectories when only diagonal parameters differ. All density coordinates
-are evolved by default even with photon-only output; reducing saved output saves
-transfer and storage. Exact coordinate reduction is separately opt-in below.
+across trajectories when only diagonal parameters differ. Reducing saved output
+saves transfer and storage, not evolution. Coordinates that stay exactly zero are
+skipped when that is expected to be faster; see the coordinate reduction section below.
 
 All generic CUDA commutator paths (direct RHS, shared-component RHS, ordinary
 sparse product and tiled product) use explicit FP64 FMA accumulation by default.
@@ -569,7 +569,7 @@ Use the same argument with `solve_lindblad`, `solve_lindblad_batch`,
 caller and keep the prepared model unchanged. Each session holds up to one
 full and one partial chunk workspace. Incompatible solver, layout, sharing
 or step-count changes trigger fresh captures. With density reduction,
-changing initial states also triggers a rebuild. The counters above are
+initial states outside the reachable set also trigger a rebuild. The counters above are
 per call and include reuse between chunks. With `collect_stats=True`,
 each chunk reports `workspace_reused`. Exiting the context or calling
 `close()` releases session references. CuPy may keep freed memory in its
@@ -672,7 +672,7 @@ specialized kernel.
 three or four paired runs with setup time subtracted. Differences are the
 largest over all density-matrix entries, at the end of a 0.5 to 2 us window.
 
-| System | Levels | With `density_reduction=True` | Default options | Difference from double |
+| System | Levels | With `density_reduction=True` | With `density_reduction=False` | Difference from double |
 |---|---:|---:|---:|---:|
 | R(0) | 10 | 0.82 | 0.76 | 1.5e-8 |
 | Q(1) | 17 | 0.83 | 0.84 | 5.1e-9 |
@@ -738,22 +738,53 @@ not a new measurement of this package integration. See
 [block tuning and hardware counters](benchmarks/cuda_fma_blocks_results/REPORT.md),
 and [integration notes](benchmarks/CUDA_SPECIALIZED_INTEGRATION.md).
 
-### Opt-in exact CUDA density-coordinate reduction
+### Exact CUDA density-coordinate reduction
 
-Set `CudaSolverOptions(density_reduction=True)` in the usual single, batch,
-or scan APIs. The default is `False`. This computes the exact union of reachable
-populations/coherences from each chunk's initial states and every Hamiltonian
-basis term, including all polarization configurations, plus directed decay
-transfers. It uses no small-entry cutoff. Real/imaginary coherence pairs and
-all ODE stage buffers are compacted; omitted entries reconstruct as zero.
+`CudaSolverOptions(density_reduction="auto")` is the default. It finds the exact
+union of reachable populations and coherences from each chunk's initial states
+and every Hamiltonian basis term, including all polarization configurations,
+plus directed decay transfers. There is no small-entry cutoff. Real/imaginary
+coherence pairs and all ODE stage buffers are compacted; omitted entries
+reconstruct as zero.
 
-This option selects the structured direct Hamiltonian/decay kernel even if
-`rhs="tiled"` was supplied. It supports the same outputs, photon integrals,
-additional density snapshots, switches, and fixed-step solvers. A new initial
-state automatically recomputes the support. With `collect_stats=True`, inspect
-`solver_stats["chunks"]` for `retained_density_pairs` and `full_density_pairs`.
-Speed depends on the removed coordinates: RC improved about 12% in the tested
-large batches; R(2) became slightly slower. No solver defaults change.
+`"auto"` evolves only those coordinates when at least one can be left out and
+any of these holds:
+
+- `coupling_precision="single"`;
+- at most half of the coordinates are reachable;
+- `rhs="direct"` was requested;
+- it makes the shared-component kernel available, as for a power scan with a
+  common waveform.
+
+`True` always reduces and `False` always evolves the full density. Reduction
+uses the structured direct Hamiltonian/decay kernel even if `rhs="tiled"` was
+supplied. It supports the same outputs, photon integrals, additional density
+snapshots, switches, and fixed-step solvers. A session keeps its workspace when
+new initial states stay inside the reachable set, and rebuilds it otherwise.
+With `collect_stats=True`, inspect `solver_stats["chunks"]` for
+`density_reduction`, `retained_density_pairs` and `full_density_pairs`.
+
+Speedup of `True` over `False`, fixed Tsit5, 512 trajectories, RTX 5070 Ti,
+medians of four paired runs with setup time subtracted:
+
+| System | Levels | Coordinates kept | Double | Single |
+|---|---:|---:|---:|---:|
+| R(0) | 10 | 20% | 1.17 | 1.11 |
+| Q(1) | 17 | 28% | 1.13 | 1.27 |
+| P(2) | 29 | 37% | 1.45 | 1.65 |
+| R(2) | 38 | 42% | 1.87 | 2.19 |
+| State cleanup 1, 1,024 trajectories | 26 | 73% | 1.73 | 2.65 |
+| CU1 | 26 | 73% | 0.96 | 1.14 |
+| R(3) F1'=7/2 F'=4 | 49 | 88% | 0.95 | 1.24 |
+| R(3) F1'=9/2 F'=4 | 49 | 88% | 0.99 | 1.25 |
+| Rotational cooling | 70 | 89% | 0.98 | 1.31 |
+
+State cleanup 1 gains in double precision because reduction makes its
+specialized kernel available. At 32 trajectories the gains were 1.0 to 1.3x,
+and rotational cooling in double precision ran at 0.83x. `"auto"` does not
+reduce the cases below 1. Largest difference between the two paths: zero, or
+1e-15 for state cleanup 1, in double precision; up to 6e-8 in single precision,
+which is its own rounding error.
 
 ### Opt-in periodic CUDA cycle maps
 
@@ -767,7 +798,7 @@ cycle = lindblad.prepare_periodic_lindblad_propagator(
     parameter_values={"detuning": 0.0},  # use this model's actual parameter names
     dt=validated_dt, solver="fixed_tsit5",
     cuda_options=lindblad.CudaSolverOptions(
-        batch_size=1024, density_reduction=True,
+        batch_size=1024,
     ),
 )
 times = field_length / forward_velocities
@@ -1368,7 +1399,7 @@ Block evolution requires the default packed D+S+U execution mode, a resolved
 `avx2_fma` kernel, DOPRI5 or Tsit5 and no terminal event.
 Independent trajectories can run in parallel. To check dispatch, pass
 `collect_stats=True` and inspect `result.solver_stats["reduced_trajectories"]`.
-CUDA's existing `CudaSolverOptions(density_reduction=True)` is a separate option.
+CUDA has its own setting, `CudaSolverOptions(density_reduction=...)`.
 
 The solver finds connected components of the union of every possible
 Hamiltonian coupling in the plan, including terms currently zero. It keeps all

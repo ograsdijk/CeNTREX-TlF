@@ -59,7 +59,7 @@ reduction prototype reduces RC runtime by about 12%; CF4/Taylor8 reduces R(2) ru
 relative to CK54. Both promising candidates pass full-transit complex-density checks against the
 existing strict references, including dark decay. Periodic-map construction is unfavorable for the
 few distinct initial mixtures at each parameter point. CF4 remains a benchmark prototype.
-Exact coordinate reduction and periodic cycle maps are now opt-in library APIs:
+Exact coordinate reduction (now chosen automatically) and periodic cycle maps (opt-in) are library APIs:
 `CudaSolverOptions(density_reduction=True)` and
 `prepare_periodic_lindblad_propagator(...)`. Existing defaults are unchanged.
 See the usage and limitations in `README_OBE_SOLVER.md`.
