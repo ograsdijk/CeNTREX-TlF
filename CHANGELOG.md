@@ -25,6 +25,10 @@ unchanged.
   references in `constants.py` now cite its Wayback Machine snapshot (2026-01-09) plus the live
   NIST TlF entry page and line list.
 - AGENTS.md dated the B-state Zeeman sign fix to after 0.4.1. It shipped in 0.4.1.
+- Examples: repair notebooks and scripts that no longer ran. The rotational cooling scans used
+  `reltol=1e-3`, which overestimated the population left outside J=0 by about 3x; they now use
+  `reltol=1e-6`. Examples whose results changed between runs because of the 1e-5 G default field
+  now use 1e-3 or 1e-2 G. Several constant-drive examples use `solver="dense_eig"`.
 
 ### Performance
 
