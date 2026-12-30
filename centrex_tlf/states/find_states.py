@@ -435,7 +435,21 @@ def find_exact_states_indices(
 
     # Generate state vectors for states_approx in the construction basis
     # Note: These are NOT eigenstates, just representations in the construction basis
-    state_vecs = np.array([s.state_vector(QN_construct) for s in states_approx])
+    position = {}
+    for i, qn in enumerate(QN_construct):
+        if isinstance(qn, (CoupledBasisState, UncoupledBasisState)):
+            position[qn] = i
+        elif len(qn.data) == 1 and qn.data[0][0] == 1:  # e.g. ``1 * basis_state``
+            position[qn.data[0][1]] = i
+    if len(position) == len(QN_construct):
+        # Look basis states up instead of scanning the basis for every state.
+        state_vecs = np.zeros((len(states_approx), len(QN_construct)), dtype=np.complex128)
+        for row, state in zip(state_vecs, states_approx):
+            for amp, basis_state in state.data:
+                if basis_state in position:
+                    row[position[basis_state]] += amp
+    else:
+        state_vecs = np.array([s.state_vector(QN_construct) for s in states_approx])
 
     # Get or compute eigenvectors
     if V is None:

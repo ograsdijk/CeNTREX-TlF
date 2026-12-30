@@ -1,4 +1,3 @@
-import copy
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
@@ -384,8 +383,16 @@ def _stationary_rwa(
         return None
 
     diagonal = _rwa_diagonal(rotations, _main_indices(QN, couplings), tuple(δs))
-    result = smp.diag(*diagonal)
-    _subs_where_present(result, list(zip(energies, np.diag(H_int), strict=True)))
+    numeric = dict(zip(energies, map(smp.sympify, np.diag(H_int)), strict=True))
+    result = smp.zeros(n, n)
+    for i, value in enumerate(diagonal):
+        # One energy at a time: the order of the floating-point additions is
+        # part of the result.
+        present = value.free_symbols
+        for energy, number in numeric.items():
+            if energy in present:
+                value = value.xreplace({energy: number})
+        result[i, i] = value
     for (i, j), value in entries.items():
         result[i, j] = smp.expand(value)
         result[j, i] = smp.conjugate(result[i, j])
@@ -495,7 +502,9 @@ def generate_total_symbolic_hamiltonian(
     if qn_compact is not None:
         if isinstance(qn_compact, states.QuantumSelector):
             qn_compact = [qn_compact]
-        QN_compact = copy.deepcopy(QN)
+        # Bare copies: basis states are immutable, so only the component lists need
+        # to be independent of the input.
+        QN_compact = [states.CoupledState(state.data, remove_zero_amp_cpts=False) for state in QN]
         for qnc in qn_compact:
             indices_compact = states.get_indices_quantumnumbers(qnc, QN_compact)
             QN_compact = states.compact_QN_coupled_indices(QN_compact, indices_compact)

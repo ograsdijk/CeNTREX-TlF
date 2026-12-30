@@ -464,7 +464,7 @@ Capabilities that already exist — check here before building something new.
   both default to True. These choices carry through batch/grid payloads.
   See `benchmarks/rust_specialized_rhs_results/PREPARED_HAMILTONIAN_INTEGRATION.md`.
 - Cache expensive rebuilds with `@lru_cache` keyed on **integer grid indices**, not floats.
-- Cost anchor (29-level system, 109 µs trajectory, 8-core laptop): ~0.2 s per OBE build,
+- Cost anchor (29-level system, 109 µs trajectory, 8-core laptop): ~0.1 s per OBE build,
   ~10 ms for `prepare_lindblad_problem`, ~85 ms per trajectory with `dopri5`, so ~32 s
   for a 380-point detuning spectrum with `parallel=True` (one trajectory alone is ~0.7 s
   on one core). With `dense_eig` the same spectrum takes ~8 s on one core and ~1.2 s
@@ -488,8 +488,16 @@ Capabilities that already exist — check here before building something new.
   agrees with sympy to 5e-16 up to J = 20 and 5e-15 at J = 40. The X and B Hamiltonian
   builders in Rust use the same Rust code at every J, with no sympy cut-off: its error
   for these symbols is ~1e-12 at J = 100 and ~1e-9 at J = 2000.
-- Anything that changes the coupling matrix (polarization, E field) needs a rebuild. Detuning,
-  Rabi rate and other runtime parameters do not — put them in the same `grid_scan`.
+- A new E or B field needs a rebuild. Detuning, Rabi rate and other runtime parameters do
+  not — put them in the same `grid_scan`.
+- **A polarization scan does not need rebuilds.** Build once with the basis polarizations,
+  `polarizations=[[pol_X, pol_Z]]`, bind each symbol in `system.polarization_symbols[0]` to its
+  own parameter, and scan the amplitudes (`cos θ`, `sin θ`; complex values are allowed with
+  `params.complex`). At fixed light intensity keep `rabi = field * abs(main_coupling)` of that
+  one build. Checked against a build per angle in `tests/lindblad/test_build_reuse.py`.
+- Do not reuse the structure of a build at another field: between 100 and 295 V/cm in 5 V/cm
+  steps, P(2) F1'=3/2 F'=1 has 13 different sets of retained couplings and decays, and
+  R(2) F1'=7/2 F'=3 has 31.
 - On-disk caching convention: the filename encodes
   the physics and solver settings plus a `_v1` version bump, and the `.npz` carries a scalar
   `cache_version` plus every parameter needed to invalidate it, along with timings.

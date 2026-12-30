@@ -221,6 +221,11 @@ class CoupledBasisState(BasisState):
     def __eq__(self, other: object) -> bool:
         if type(other) is not CoupledBasisState:
             return False
+        elif self is other:
+            return True
+        elif self._hash != other._hash:
+            # equal states always have equal hashes
+            return False
         else:
             return (
                 self.F == other.F

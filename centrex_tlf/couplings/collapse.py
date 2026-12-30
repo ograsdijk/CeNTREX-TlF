@@ -1,4 +1,3 @@
-import copy
 import warnings
 from typing import List, Optional, Sequence, Union
 
@@ -133,7 +132,9 @@ def collapse_matrices(
 
     if isinstance(qn_compact, states.QuantumSelector):
         qn_compact = [qn_compact]
-    QN_compact = copy.deepcopy(QN)
+    # Bare copies: basis states are immutable, so only the component lists need
+    # to be independent of the input.
+    QN_compact = [states.CoupledState(state.data, remove_zero_amp_cpts=False) for state in QN]
     C_array: Optional[npt.NDArray[np.floating]] = None
     for qnc in qn_compact:
         indices_compact = states.get_indices_quantumnumbers(qnc, QN_compact)

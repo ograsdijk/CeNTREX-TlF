@@ -20,6 +20,9 @@
 - The process-based path remains for CUDA projection, `DenseLindbladSession` and extensions
   without the new routine. It solves small systems (at most 96 active coordinates) in stacks
   and sends several points to a worker at a time.
+- OBE builds are 1.4 to 2.0x faster, with identical results. Field-independent Hamiltonian parts
+  and matrix elements are kept in memory between builds, and repeated state searches, basis
+  changes and deep copies are gone.
 
 ## 0.4.3
 
