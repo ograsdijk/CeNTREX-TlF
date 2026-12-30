@@ -58,6 +58,10 @@ pub struct FullOutput {
 }
 
 impl FullOutput {
+    pub(crate) fn values(&self) -> &[f64] {
+        &self.values
+    }
+
     pub fn new(dim: usize, capacity: usize) -> Self {
         Self {
             times: Vec::with_capacity(capacity),
@@ -106,6 +110,10 @@ pub struct PopulationsOutput {
 }
 
 impl PopulationsOutput {
+    pub(crate) fn values(&self) -> &[f64] {
+        &self.values
+    }
+
     pub fn new(indices: Vec<usize>, capacity: usize) -> Self {
         let width = indices.len();
         Self {
@@ -164,6 +172,10 @@ pub enum SelectedExtraction {
 }
 
 impl SelectedOutput {
+    pub(crate) fn values(&self) -> &[Complex64] {
+        &self.values
+    }
+
     pub fn new(extractions: Vec<SelectedExtraction>, capacity: usize) -> Self {
         let width = extractions.len();
         Self {
@@ -303,6 +315,10 @@ pub struct FullAndIntegralOutput {
 }
 
 impl FullAndIntegralOutput {
+    pub(crate) fn values(&self) -> &[f64] {
+        &self.values
+    }
+
     pub fn new(dim: usize, weights: Vec<(usize, f64)>, capacity: usize) -> Self {
         Self {
             dim,
@@ -379,6 +395,14 @@ impl OdeOutput for FullAndIntegralOutput {
 }
 
 impl WeightedIntegralOutput {
+    pub(crate) fn values(&self) -> &[f64] {
+        if self.store_trace {
+            &self.values
+        } else {
+            std::slice::from_ref(&self.integral)
+        }
+    }
+
     pub fn new(weights: Vec<(usize, f64)>) -> Self {
         Self::new_with_trace(weights, false, 1, IntegralMethod::Solver)
     }
@@ -508,6 +532,10 @@ pub struct WeightedRateOutput {
 }
 
 impl WeightedRateOutput {
+    pub(crate) fn values(&self) -> &[f64] {
+        &self.values
+    }
+
     pub fn new(weights: Vec<(usize, f64)>, capacity: usize) -> Self {
         Self {
             weights,

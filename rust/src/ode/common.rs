@@ -160,3 +160,27 @@ pub fn build_save_plan(
     }
     Ok(Some(SavePlan { times }))
 }
+
+/// A shared step must meet the ordinary RMS tolerance in every trajectory.
+#[inline]
+pub(super) fn max_lane_rms<const L: usize>(sums: [f64; L], control_dim: usize) -> f64 {
+    let mut worst = sums[0];
+    for &sum in &sums[1..] {
+        if !sum.is_finite() {
+            return sum;
+        }
+        if sum > worst {
+            worst = sum;
+        }
+    }
+    (worst / (control_dim / L) as f64).sqrt()
+}
+
+#[test]
+fn group_error_controls_the_worst_lane() {
+    // Three easy trajectories must not dilute the fourth one's error.
+    assert_eq!(max_lane_rms([0., 8., 0., 0.], 8), 2.);
+    assert_eq!(max_lane_rms([8.], 2), 2.);
+    assert!(!max_lane_rms([0., f64::NAN], 4).is_finite());
+    assert!(!max_lane_rms([f64::NAN, 0.], 4).is_finite());
+}

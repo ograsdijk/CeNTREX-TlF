@@ -10,6 +10,8 @@ import numpy.typing as npt
 import scipy.sparse
 from scipy.integrate import solve_ivp
 
+from ._density_support import validate_density_reduction
+from ._solver_common import _normalize_saveat, _solver_stats_dict
 from .events import normalize_stop_event, scipy_event_function
 from .integral_output import (
     FULL_AND_INTEGRAL_OUTPUT,
@@ -82,27 +84,6 @@ class LindbladObservableResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-def _normalize_saveat(
-    saveat: None | float | Sequence[float] | npt.NDArray[np.floating],
-    t_span: tuple[float, float],
-    save_start: bool,
-) -> None | np.ndarray:
-    if saveat is None:
-        return None
-    if isinstance(saveat, float | int | np.floating | np.integer):
-        step = float(saveat)
-        if step <= 0:
-            raise ValueError("saveat step must be positive")
-        values = np.arange(t_span[0], t_span[1] + 0.5 * step, step, dtype=np.float64)
-    else:
-        values = np.asarray(saveat, dtype=np.float64)
-        if np.any(np.diff(values) < 0):
-            raise ValueError("saveat must be sorted in increasing order")
-    if not save_start and values.size > 0 and np.isclose(values[0], t_span[0]):
-        values = values[1:]
-    return values
-
-
 def _assert_dense_output_available(
     saveat: None | np.ndarray,
     t_span: tuple[float, float],
@@ -111,25 +92,9 @@ def _assert_dense_output_available(
 ) -> None:
     if dense_output or output_when != "saveat" or saveat is None:
         return
-    interior = saveat[~np.isclose(saveat, t_span[0]) & ~np.isclose(saveat, t_span[1])]
+    interior = saveat[(saveat != t_span[0]) & (saveat != t_span[1])]
     if interior.size:
         raise ValueError("dense_output=False cannot be used with interior saveat points")
-
-
-def _solver_stats_dict(
-    solver_stats: Any,
-    *,
-    solver: str,
-    saved_points: int,
-    elapsed_seconds: float,
-) -> dict[str, Any]:
-    stats = dict(solver_stats)
-    stats["solver"] = solver
-    stats.setdefault("function_evaluations", stats.get("rhs_calls", 0))
-    stats.setdefault("saved_points", saved_points)
-    stats.setdefault("rhs_seconds", elapsed_seconds)
-    stats.setdefault("total_seconds", elapsed_seconds)
-    return stats
 
 
 def _append_scipy_event_point(
@@ -196,7 +161,7 @@ def _solve_python_reference(
     packed = np.asarray(solution.y.T, dtype=np.float64)
     times = np.asarray(solution.t, dtype=np.float64)
     times, packed = _append_scipy_event_point(times, packed, solution)
-    if saveat is None and not save_start and times.size > 0 and np.isclose(times[0], t_span[0]):
+    if saveat is None and not save_start and times.size > 0 and times[0] == t_span[0]:
         times = times[1:]
         packed = packed[1:]
     if packed.shape[0] > maxiters + 1:
@@ -296,7 +261,7 @@ def _solve_scipy_with_rust_matrix_rhs(
     times = np.asarray(solution.t, dtype=np.float64)
     flat_states = np.asarray(solution.y.T, dtype=np.complex128)
     times, flat_states = _append_scipy_event_point(times, flat_states, solution)
-    if saveat is None and not save_start and times.size > 0 and np.isclose(times[0], t_span[0]):
+    if saveat is None and not save_start and times.size > 0 and times[0] == t_span[0]:
         times = times[1:]
         flat_states = flat_states[1:]
     if flat_states.shape[0] > maxiters + 1:
@@ -389,7 +354,7 @@ def _solve_scipy_with_rust_packed_rhs(
     times = np.asarray(solution.t, dtype=np.float64)
     packed_states = np.asarray(solution.y.T, dtype=np.float64)
     times, packed_states = _append_scipy_event_point(times, packed_states, solution)
-    if saveat is None and not save_start and times.size > 0 and np.isclose(times[0], t_span[0]):
+    if saveat is None and not save_start and times.size > 0 and times[0] == t_span[0]:
         times = times[1:]
         packed_states = packed_states[1:]
     if packed_states.shape[0] > maxiters + 1:
@@ -410,6 +375,7 @@ def _solve_rust_native(
     solver: str,
     execution_mode: str,
     use_split_input_rhs: bool,
+    density_reduction: str,
     abstol: float,
     reltol: float,
     dt: float,
@@ -476,6 +442,7 @@ def _solve_rust_native(
         event_spec,
         bool(use_split_input_rhs),
         rust_integral_method,
+        **({"density_reduction": density_reduction} if density_reduction != "auto" else {}),
     )
     elapsed = time.perf_counter() - start
 
@@ -557,6 +524,7 @@ def solve_lindblad(
     maxiters: int = 100_000,
     execution_mode: str | None = None,
     use_split_input_rhs: bool = True,
+    density_reduction: str = "auto",
     jacobian: str = "exact",
     jacobian_format: str = "auto",
     collect_stats: bool = False,
@@ -573,6 +541,7 @@ def solve_lindblad(
     profile_startup: bool = False,
     dense_session: Any = None,
     cuda_options: Any = None,
+    cuda_session: Any = None,
 ) -> LindbladResult | LindbladMatrixResult | LindbladObservableResult:
     """Solve one Lindblad trajectory.
 
@@ -582,15 +551,26 @@ def solve_lindblad(
     ``integral_method="solver"`` (the default). Set ``integral_method="sampled"``
     and provide ``integral_saveat`` to use trapezoidal quadrature on that
     independent integration grid.
+
+    density_reduction="auto" uses exact independent Hamiltonian blocks
+    when at least half the density coordinates can be omitted. Set "off"
+    to disable or "on" to require the block algorithm. This applies to
+    structured Rust CPU DOPRI5/Tsit5 with AVX2/FMA, one lane and no event.
+    Cross-block initial coherences require the full algorithm.
     """
     if solver is None:
         solver = "python_rk45" if backend == "python" else "dopri5"
+    validate_density_reduction(density_reduction, solver, evolution_device)
+    if density_reduction == "on" and backend != "rust":
+        raise ValueError("density_reduction requires backend=rust")
     if execution_mode is None:
         execution_mode = (
             "expanded_sparse"
             if evolution_device == "cuda" or solver == "dense_eig"
             else DEFAULT_CPU_EXECUTION_MODE
         )
+    if cuda_session is not None and (evolution_device != "cuda" or solver == "dense_eig"):
+        raise ValueError("cuda_session applies only to CUDA ODE integration")
     if evolution_device == "cuda" and solver != "dense_eig":
         from .cuda import _solve_cuda_single
 
@@ -619,6 +599,7 @@ def solve_lindblad(
             collect_stats=collect_stats,
             evolution_device=evolution_device,
             cuda_options=cuda_options,
+            cuda_session=cuda_session,
             execution_mode=execution_mode,
             dense_output=dense_output,
             gpu_batch_size=gpu_batch_size,
@@ -825,6 +806,7 @@ def solve_lindblad(
             packed_rho0,
             t_span_tuple,
             solver=solver,
+            density_reduction=density_reduction,
             execution_mode=execution_mode,
             use_split_input_rhs=use_split_input_rhs,
             abstol=abstol,

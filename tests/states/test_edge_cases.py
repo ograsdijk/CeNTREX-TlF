@@ -127,3 +127,22 @@ class TestCoupledStateEdgeCases:
         )
         assert s.isUncoupled is True
         assert s.isCoupled is False
+
+
+def test_selector_field_membership_and_parity_callable():
+    basis = list(states.generate_coupled_states_X(states.QuantumSelector(J=[0, 1, 2])))
+    mixed = [1 * state for state in basis]
+    selector = states.QuantumSelector(
+        J=[0, 2, 2], F1=[0.5, 1.5], mF=np.array([-1, 1]),
+        electronic=ElectronicState.X, P=lambda s: s.largest.F >= 1,
+    )
+    expected = [
+        i for i, s in enumerate(basis)
+        if s.J in (0, 2) and s.F1 in (0.5, 1.5) and abs(s.mF) == 1 and s.F >= 1
+    ]
+    assert expected
+    np.testing.assert_array_equal(selector.get_indices(mixed), expected)
+    assert states.QuantumSelector(J=[]).get_indices(basis).size == 0
+    np.testing.assert_array_equal(
+        states.QuantumSelector(P=[1, -1]).get_indices(basis), np.arange(len(basis))
+    )

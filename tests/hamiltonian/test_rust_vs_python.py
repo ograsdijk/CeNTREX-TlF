@@ -84,7 +84,13 @@ class TestXStateHamiltonian:
         h_python = _generate_uncoupled_hamiltonian_X_python(qn, constants)
         np.testing.assert_allclose(h_rust.Hff, h_python.Hff, atol=1e-6)
 
-        constants_no_distortion = XConstants(D_rot=0.0)
+        # Exercise the sextic term explicitly, without a large carrier masking it.
+        sextic = XConstants(B_rot=1.0, D_rot=0.0, H_rot=-3.0)
+        a = rust.generate_uncoupled_hamiltonian_X_py(qn, sextic)
+        b = _generate_uncoupled_hamiltonian_X_python(qn, sextic)
+        np.testing.assert_allclose(a.Hff, b.Hff, rtol=0, atol=1e-6)
+
+        constants_no_distortion = XConstants(D_rot=0.0, H_rot=0.0)
         h_rust_rigid = rust.generate_uncoupled_hamiltonian_X_py(
             qn, constants_no_distortion
         )

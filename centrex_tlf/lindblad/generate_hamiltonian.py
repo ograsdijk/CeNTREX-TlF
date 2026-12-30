@@ -1,6 +1,8 @@
 import copy
 from collections import defaultdict
-from typing import Any, List, Literal, Optional, Sequence, Tuple, Union, overload
+from collections.abc import Iterator, Sequence
+from functools import lru_cache
+from typing import Any, List, Literal, Optional, Tuple, Union, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -77,6 +79,17 @@ def _rotation_frequencies_from_graph(
     return {idx: frequencies[idx] for idx in sorted(frequencies) if idx not in roots}
 
 
+def _manifold_rotations(
+    rotations: list[smp.Expr], groups: list[list[int]] | None
+) -> tuple[smp.Expr, ...]:
+    """Propagate the first nonzero frequency to the entire manifold."""
+    for group in groups or ():
+        frequency = next((rotations[i] for i in group if rotations[i] != 0), smp.Integer(0))
+        for i in group:
+            rotations[i] = frequency
+    return tuple(rotations)
+
+
 def generate_unitary_transformation_matrix(
     hamiltonian: smp.MutableDenseMatrix,
     manifold_indices: Optional[List[List[int]]] = None,
@@ -139,22 +152,8 @@ def generate_unitary_transformation_matrix(
             for key, val in sol.items():
                 sol[key] = val.subs(free_param, 0)
 
-    # propagate rotation frequencies within manifolds
-    if manifold_indices is not None:
-        for group in manifold_indices:
-            group_freq = smp.Integer(0)
-            for idx in group:
-                if A[idx] in sol and sol[A[idx]] != 0:
-                    group_freq = sol[A[idx]]
-                    break
-            for idx in group:
-                sol[A[idx]] = group_freq
-
-    # generate unitary transformation matrix
-    T = smp.eye(n_states, n_states)
-    for var in sol.keys():
-        ida = int(str(var)[1:])
-        T[ida, ida] = smp.exp(1j * sol[var] * t)
+    rotations = _manifold_rotations([sol.get(a, smp.Integer(0)) for a in A], manifold_indices)
+    T = smp.diag(*(smp.exp(1j * f * t) for f in rotations))
     return T
 
 
@@ -197,6 +196,15 @@ def symbolic_hamiltonian_to_rotating_frame(
 
     transformed = smp.Matrix(transformed)
 
+    pairs = _main_indices(QN, couplings[: len(δs)])
+    _reference_levels(transformed, energies, pairs, δs)
+    _subs_where_present(transformed, list(zip(energies, np.diag(H_int), strict=False)))
+    return transformed
+
+
+def _main_indices(
+    QN: list[states.CoupledState], couplings: Sequence[couplings_tlf.CouplingFields]
+) -> tuple[tuple[int, int], ...]:
     qn_index = {id(state): idx for idx, state in enumerate(QN)}
 
     def _qn_index(state: states.CoupledState) -> int:
@@ -207,26 +215,27 @@ def symbolic_hamiltonian_to_rotating_frame(
             idx = QN.index(state)
         return idx
 
-    for idc, (δ, coupling) in enumerate(zip(δs, couplings)):
+    return tuple((_qn_index(c.ground_main), _qn_index(c.excited_main)) for c in couplings)
+
+
+def _reference_levels(
+    transformed: smp.MutableDenseMatrix,
+    energies: Sequence[smp.Symbol],
+    pairs: tuple[tuple[int, int], ...],
+    δs: Sequence[smp.Symbol],
+) -> None:
+    """Replace drive frequencies with detunings and set the energy origin in place."""
+    for idc, (δ, (idg, ide)) in enumerate(zip(δs, pairs, strict=False)):
         # generate transition frequency symbol
         ω = smp.Symbol(f"ω{idc}", real=True)
-        # get indices of ground and excited states
-        idg = _qn_index(coupling.ground_main)
-        ide = _qn_index(coupling.excited_main)
-
         # transform to δ instead of ω and E
         if idg < ide:
-            _subs_where_present(
-                transformed, [(ω, energies[ide] - energies[idg] + δ)]
-            )
+            _subs_where_present(transformed, [(ω, energies[ide] - energies[idg] + δ)])
         elif idg > ide:
-            _subs_where_present(
-                transformed, [(ω, energies[idg] - energies[ide] + δ)]
-            )
+            _subs_where_present(transformed, [(ω, energies[idg] - energies[ide] + δ)])
 
     # remove excited state energy from all diagonal entries
-    for idc, (δ, coupling) in enumerate(zip(δs, couplings)):
-        idg = _qn_index(coupling.ground_main)
+    for idg, _ in pairs:
         expr = transformed[idg, idg]
         for d in δs:
             expr = expr.subs(d, 0)
@@ -237,11 +246,6 @@ def symbolic_hamiltonian_to_rotating_frame(
     # remove extraneous 1.0 from expressions like 1.0*δ
     for idx in range(transformed.shape[0]):
         transformed[idx, idx] = strip_float_ones(transformed[idx, idx])
-
-    # substitute level energies for symbolic values
-    _subs_where_present(transformed, list(zip(energies, np.diag(H_int))))
-
-    return transformed
 
 
 def _subs_where_present(
@@ -299,15 +303,18 @@ def generate_symbolic_hamiltonian(
 
     t = smp.Symbol("t", real=True)
 
-    def _add_coupling_terms(hamiltonian, field, val, ω, t):
-        for i, j in zip(*np.nonzero(field.field)):
-            if i < j:
-                hamiltonian[i, j] += val * field.field[i, j] * smp.exp(1j * ω * t)
-                hamiltonian[j, i] += (
-                    smp.conjugate(val) * field.field[j, i] * smp.exp(-1j * ω * t)
-                )
+    for i, j, ω, val, matrix in _coupling_terms(couplings, Ωs, pols):
+        hamiltonian[i, j] += val * matrix[i, j] * smp.exp(1j * ω * t)
+        hamiltonian[j, i] += smp.conjugate(val) * matrix[j, i] * smp.exp(-1j * ω * t)
+    return hamiltonian
 
-    for idc, (Ω, coupling) in enumerate(zip(Ωs, couplings)):
+
+def _coupling_terms(
+    couplings: Sequence[couplings_tlf.CouplingFields],
+    Ωs: Sequence[smp.Symbol],
+    pols: list[Sequence[smp.Symbol] | None],
+) -> Iterator[tuple[int, int, smp.Symbol, smp.Expr, npt.NDArray[np.complex128]]]:
+    for idc, (Ω, coupling) in enumerate(zip(Ωs, couplings, strict=False)):
         ω = smp.Symbol(f"ω{idc}", real=True)
         main_coupling = coupling.main_coupling
         for idf, field in enumerate(coupling.fields):
@@ -315,9 +322,74 @@ def generate_symbolic_hamiltonian(
                 val = (pols[idc][idf] * Ω / main_coupling) / 2
             else:
                 val = (Ω / main_coupling) / 2
-            _add_coupling_terms(hamiltonian, field, val, ω, t)
+            for i, j in zip(*np.nonzero(field.field), strict=True):
+                if i < j:
+                    yield int(i), int(j), ω, val, field.field
 
-    return hamiltonian
+
+@lru_cache(maxsize=64)
+def _rwa_diagonal(
+    rotations: tuple[smp.Expr, ...],
+    pairs: tuple[tuple[int, int], ...],
+    detunings: tuple[smp.Symbol, ...],
+) -> tuple[smp.Expr, ...]:
+    """Cache only immutable expressions, independent of field values and amplitudes."""
+    energies = smp.symbols(f"E:{len(rotations)}")
+    # The derivative term -i T† dT/dt adds the rotation frequency. Match the
+    # floating coefficient of the general transform before setting the origin.
+    diagonal = smp.diag(*(e + 1.0 * f for e, f in zip(energies, rotations, strict=True)))
+    _reference_levels(diagonal, energies, pairs, detunings)
+    return tuple(diagonal.diagonal())
+
+
+def _stationary_rwa(
+    QN: list[states.CoupledState],
+    H_int: npt.NDArray[np.complex128],
+    couplings: Sequence[couplings_tlf.CouplingFields],
+    Ωs: Sequence[smp.Symbol],
+    δs: Sequence[smp.Symbol],
+    pols: list[Sequence[smp.Symbol] | None],
+) -> smp.MutableDenseMatrix | None:
+    """Assemble directly only when every coupling loses its time dependence."""
+    n = len(QN)
+    if not n or H_int.shape != (n, n) or len(couplings) != len(δs):
+        return None
+    energies = smp.symbols(f"E:{n}")
+    # Reserved symbols require the full substitution and frequency checks.
+    symbols = [*Ωs, *δs, *(p for group in (pols or ()) if group for p in group)]
+    if any(
+        not isinstance(s, smp.Symbol) or s.name.startswith("ω") or s in energies or s.name == "t"
+        for s in symbols
+    ):
+        return None
+
+    tones: dict[tuple[int, int], smp.Symbol] = {}
+    entries: dict[tuple[int, int], smp.Expr] = {}
+    for i, j, ω, val, matrix in _coupling_terms(couplings, Ωs, pols):
+        edge = (i, j)
+        if j >= n or tones.setdefault(edge, ω) != ω:
+            return None
+        entries[edge] = entries.get(edge, 0) + val * matrix[i, j]
+    # Cancellation can remove an edge from the original symbolic graph.
+    if any(value == 0 for value in entries.values()):
+        return None
+    edges = [(i, j, ω) for (i, j), ω in sorted(tones.items())]
+    frequencies = _rotation_frequencies_from_graph(edges, n)
+    if frequencies is None:
+        return None
+    rotations = _manifold_rotations(
+        [frequencies.get(i, smp.Integer(0)) for i in range(n)], _build_manifold_indices(QN)
+    )
+    if any(rotations[i] - rotations[j] != ω for i, j, ω in edges):
+        return None
+
+    diagonal = _rwa_diagonal(rotations, _main_indices(QN, couplings), tuple(δs))
+    result = smp.diag(*diagonal)
+    _subs_where_present(result, list(zip(energies, np.diag(H_int), strict=True)))
+    for (i, j), value in entries.items():
+        result[i, j] = smp.expand(value)
+        result[j, i] = smp.conjugate(result[i, j])
+    return result
 
 
 def generate_rwa_symbolic_hamiltonian(
@@ -328,10 +400,20 @@ def generate_rwa_symbolic_hamiltonian(
     δs: Sequence[smp.Symbol],
     pols: List[Optional[Sequence[smp.Symbol]]],
 ) -> smp.MutableDenseMatrix:
+    """Build a fresh rotating-frame Hamiltonian.
+
+    Stationary drives reuse symbolic diagonal expressions for matching
+    rotation frequencies, reference levels and detunings. Numerical energies
+    and couplings are evaluated on every call. Other drives use the full
+    time-dependent transformation.
+    """
+    if has_off_diagonal_elements(H_int):
+        raise ValueError("Hamiltonian should not have off-diagonal elements")
+    stationary = _stationary_rwa(QN, H_int, couplings, Ωs, δs, pols)
+    if stationary is not None:
+        return stationary
     hamiltonian = generate_symbolic_hamiltonian(H_int, couplings, Ωs, pols)
-    transformed = symbolic_hamiltonian_to_rotating_frame(
-        hamiltonian, QN, H_int, couplings, δs
-    )
+    transformed = symbolic_hamiltonian_to_rotating_frame(hamiltonian, QN, H_int, couplings, δs)
     transformed = smp.Matrix(transformed)
     return transformed
 

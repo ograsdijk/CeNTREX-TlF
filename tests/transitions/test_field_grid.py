@@ -482,3 +482,30 @@ def test_modified_constants_reach_matrices_grid_parameters_and_load(grid, tmp_pa
 
     with pytest.raises(TypeError):
         build_optical_field_grid(2, E_MAX, B_constants=XConstants())
+
+
+def test_repeated_component_queries_preserve_order_and_full_line(grid):
+    line = grid.labels[0]
+    indices = [i for i, label in enumerate(grid.labels) if label == line]
+    for field in (25.0, 40.0, 50.0):
+        complete = grid.components(line, field)
+        assert [item.q for item in complete] == list(grid.component_q[indices])
+        for parity in (False, True):
+            assert grid.components(line, field, parity_allowed=parity) == [
+                item for item in complete if item.parity_allowed == parity
+            ]
+        assert grid.components(line, field) == complete
+    assert grid.components("missing line", 40.0) == []
+
+
+def test_selective_interpolation_matches_full_grid(grid):
+    for e in [0., 3.14, 21.89, 50.]:
+        all_values = grid._values(e)
+        for line in [transitions.P2_F1_3o2_F1, transitions.Q1_F1_3o2_F2]:
+            for parity in [None, True, False]:
+                actual = grid.components(line, e, parity_allowed=parity)
+                indices = [i for i, label in enumerate(grid.labels)
+                           if label == line and (parity is None or grid.parity_allowed[i] == parity)]
+                for name, values in all_values.items():
+                    np.testing.assert_array_equal([getattr(c, name) for c in actual], values[indices])
+    assert len(grid._line_interp) <= 16

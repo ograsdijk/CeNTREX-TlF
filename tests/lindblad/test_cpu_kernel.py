@@ -55,7 +55,7 @@ def _native(payload,kernel):
         raise
 
 
-@pytest.mark.parametrize("n",[1,2,4,5,8,9,17])
+@pytest.mark.parametrize("n",[1,2,4,5,8,9,10,17,26,29,38,40,49,70,71])
 @pytest.mark.parametrize("representation",["decomposed","entrywise"])
 def test_full_complex_rhs_all_supported_kernels_and_vector_tails(n,representation):
     prepared=_prepared(n,representation=representation)

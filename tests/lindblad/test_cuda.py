@@ -152,8 +152,12 @@ def test_grid_prepacks_distinct_initial_states_before_parameter_expansion(monkey
         return original(self, matrices)
 
     def capture(prepared, packed, span, **kwargs):
-        np.testing.assert_array_equal(packed, expected)
-        assert packed.shape == (8, p.layout.packed_len)
+        assert isinstance(packed, cuda_module._GridInputs)
+        assert packed.packed.shape == (2, p.layout.packed_len)
+        assert len(packed) == 8
+        for lo in range(0, len(packed), 3):
+            hi = min(lo + 3, len(packed))
+            np.testing.assert_array_equal(packed.chunk(lo, hi), expected[lo:hi])
         np.testing.assert_array_equal(
             kwargs["parameter_batch"],
             [
@@ -1141,3 +1145,142 @@ def test_forced_specialization_rejects_multiple_components(gpu):
                 rhs="direct", hamiltonian_sharing="on", rhs_specialization="on"
             ),
         )
+
+
+@pytest.mark.parametrize("solver", ["fixed_ck54", "fixed_tsit5"])
+def test_cuda_session_replays_chunks_with_fresh_inputs(gpu, solver):
+    prepared, _, _, initial = model()
+    states = np.tile(initial, (3, 1, 1))[:5].copy()
+    rows = np.arange(5, dtype=float)[:, None] / 5
+    with lindblad.CudaLindbladSession(prepared) as session:
+        for k in range(3):
+            states[0] = initial[k % 2]
+            rows += 0.15
+            start = k * 0.1
+            kwargs = dict(
+                parameter_slots=["delta"],
+                parameter_batch=rows,
+                evolution_device="cuda",
+                solver=solver,
+                dt=0.001,
+                output="full_and_integral",
+                integral_weights=[(1, 0.5 + k)],
+                output_when="saveat",
+                saveat=[start, start + 0.011, start + 0.025],
+                cuda_options=CudaSolverOptions(batch_size=2, density_saveat=[start + 0.013]),
+                collect_stats=True,
+            )
+            span = (start, start + 0.025)
+            ref = lindblad.solve_lindblad_batch(prepared, states, span, **kwargs)
+            got = lindblad.solve_lindblad_batch(
+                prepared, states, span, cuda_session=session, **kwargs
+            )
+            np.testing.assert_array_equal(got.values, ref.values)
+            np.testing.assert_array_equal(
+                got.metadata["density_values"], ref.metadata["density_values"]
+            )
+            assert got.metadata["cuda_workspace_hits"] == (1 if k == 0 else 3)
+            assert got.metadata["cuda_workspace_builds"] == (2 if k == 0 else 0)
+            assert got.solver_stats["chunks"][1]["workspace_reused"]
+    session.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        lindblad.solve_lindblad_batch(prepared, states, span, cuda_session=session, **kwargs)
+
+
+def test_cuda_session_rebuilds_when_structure_changes(gpu):
+    p, _, _, initial = model()
+    with lindblad.CudaLindbladSession(p) as session:
+        for k, (solver, dt, reduced, varying) in enumerate(
+            [
+                ("fixed_ck54", 0.001, False, True),
+                ("fixed_ck54", 0.001, False, False),
+                ("fixed_tsit5", 0.001, False, False),
+                ("fixed_tsit5", 0.002, False, False),
+                ("fixed_tsit5", 0.002, True, False),
+                ("fixed_tsit5", 0.002, True, False),
+            ]
+        ):
+            states = initial if k == 5 else np.repeat(initial[:1], 2, axis=0)
+            kwargs = dict(
+                parameter_slots=["omega"],
+                parameter_batch=np.array([[1.0], [2.0 if varying else 1.0]]),
+                evolution_device="cuda",
+                solver=solver,
+                dt=dt,
+                output="full",
+                cuda_options=CudaSolverOptions(density_reduction=reduced),
+            )
+            ref = lindblad.solve_lindblad_batch(p, states, (0, 0.02), **kwargs)
+            got = lindblad.solve_lindblad_batch(
+                p, states, (0, 0.02), cuda_session=session, **kwargs
+            )
+            np.testing.assert_array_equal(got.values, ref.values)
+            assert got.metadata["cuda_workspace_builds"] == 1
+
+
+def test_cuda_session_component_amplitudes_and_grid(gpu):
+    a = smp.Symbol("drive", real=True)
+    h = smp.Matrix([[0, a], [a, 0.25]])
+    c = np.zeros((1, 2, 2), complex)
+    c[0, 0, 1] = 0.3
+    params = lindblad.LindbladParameters()
+    t, scale = params.time(), params.real("scale", 1.0)
+    params.bind(a, scale * (1 + 0.3 * lindblad.sine(t, angular_frequency=2.0)))
+    p = lindblad.prepare_lindblad_problem(SimpleNamespace(H_symbolic=h, C_array=c), params)
+    rho = np.diag([1.0, 0.0]).astype(complex)
+    with lindblad.CudaLindbladSession(p) as session:
+        for k in range(2):
+            kwargs = dict(
+                evolution_device="cuda",
+                solver="fixed_tsit5",
+                dt=0.001,
+                output="full",
+                scan={"scale": np.linspace(0.1, 1.0, 12) + k},
+                cuda_options=CudaSolverOptions(
+                    rhs="direct", hamiltonian_sharing="on", rhs_specialization="on"
+                ),
+            )
+            span = (0.01 * k, 0.01 * k + 0.025)
+            ref = lindblad.grid_scan(p, rho, span, **kwargs)
+            got = lindblad.grid_scan(p, rho, span, cuda_session=session, **kwargs)
+            np.testing.assert_array_equal(got.values, ref.values)
+            assert got.metadata["cuda_workspace_hits"] == k
+
+
+def test_cuda_session_guards_without_gpu():
+    p, _, _, states = model()
+    other, *_ = model()
+    with lindblad.CudaLindbladSession(p) as session:
+        with pytest.raises(ValueError, match="cuda_session"):
+            lindblad.solve_lindblad_batch(p, states, (0.0, 1.0), cuda_session=session)
+        for plan in [other, p]:
+            if plan is p:
+                p.source_decay_rates[1] += 0.1
+            with pytest.raises(ValueError, match="unchanged"):
+                lindblad.solve_lindblad_batch(
+                    plan,
+                    states,
+                    (0.0, 1.0),
+                    cuda_session=session,
+                    evolution_device="cuda",
+                    solver="fixed_ck54",
+                )
+
+
+def test_grid_inputs_straddle_chunks(gpu):
+    a = smp.Symbol("drive", real=True)
+    h = smp.Matrix([[0, a], [a, 0.25]])
+    c = np.zeros((1, 2, 2), complex)
+    c[0, 0, 1] = 0.3
+    p = lindblad.prepare_lindblad_problem(SimpleNamespace(H_symbolic=h, C_array=c), {"drive": 1.0})
+    rows = np.array([np.diag([1., 0.]), np.diag([0., 1.]), np.eye(2)/2], complex)
+    axis = [0.1, 0.7, -0.2]
+    opts = dict(evolution_device="cuda", solver="fixed_ck54", dt=0.001,
+                output="full", cuda_options=CudaSolverOptions(batch_size=4))
+    got = lindblad.grid_scan(p, None, (0., 0.02), scan={"drive": axis}, rho0_batch=rows, **opts)
+    ref = lindblad.solve_lindblad_batch(
+        p, np.tile(rows, (len(axis),1,1)), (0.,0.02), parameter_slots=["drive"],
+        parameter_batch=np.repeat(axis,len(rows))[:,None], **opts
+    )
+    np.testing.assert_array_equal(got.values,ref.values)
+    np.testing.assert_array_equal(got.parameter_values,ref.parameter_values)

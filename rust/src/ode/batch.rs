@@ -1,7 +1,7 @@
-use crate::ode::dopri5::solve_dopri5;
+use crate::ode::dopri5::solve_dopri5_with_workspace;
 use crate::ode::fixed::{solve_fixed_step, FixedStepper};
 use crate::ode::output::OdeOutput;
-use crate::ode::tsit5::solve_tsit5;
+use crate::ode::tsit5::solve_tsit5_with_workspace;
 use crate::ode::{IntegralAugmentedRhs, OdeOptions, OdeRhs, OdeStats};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,36 @@ pub fn solve_single<R: OdeRhs, O: OdeOutput>(
     output: &mut O,
     solver: OdeSolver,
 ) -> Result<OdeStats, String> {
+    solve_with_workspace(
+        rhs,
+        y0,
+        t0,
+        t1,
+        options,
+        output,
+        solver,
+        &mut AdaptiveWorkspace::default(),
+    )
+}
+
+/// Scoped to a single batch with identical time span and save options.
+#[derive(Default)]
+pub(crate) struct AdaptiveWorkspace {
+    pub buffers: [Vec<f64>; 13],
+    pub save_plan: Option<crate::ode::common::SavePlan>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_with_workspace<R: OdeRhs, O: OdeOutput>(
+    rhs: &mut R,
+    y0: &[f64],
+    t0: f64,
+    t1: f64,
+    options: &OdeOptions,
+    output: &mut O,
+    solver: OdeSolver,
+    workspace: &mut AdaptiveWorkspace,
+) -> Result<OdeStats, String> {
     let physical_dim = rhs.dim();
     if y0.len() != physical_dim {
         return Err(format!("expected {physical_dim}, got {}", y0.len()));
@@ -52,12 +82,24 @@ pub fn solve_single<R: OdeRhs, O: OdeOutput>(
             physical_dim,
         };
         return match solver {
-            OdeSolver::Dopri5 => {
-                solve_dopri5(&mut augmented_rhs, &augmented_y0, t0, t1, options, output)
-            }
-            OdeSolver::Tsit5 => {
-                solve_tsit5(&mut augmented_rhs, &augmented_y0, t0, t1, options, output)
-            }
+            OdeSolver::Dopri5 => solve_dopri5_with_workspace(
+                &mut augmented_rhs,
+                &augmented_y0,
+                t0,
+                t1,
+                options,
+                output,
+                workspace,
+            ),
+            OdeSolver::Tsit5 => solve_tsit5_with_workspace(
+                &mut augmented_rhs,
+                &augmented_y0,
+                t0,
+                t1,
+                options,
+                output,
+                workspace,
+            ),
             OdeSolver::FixedDopri5 => solve_fixed_step(
                 &mut augmented_rhs,
                 &augmented_y0,
@@ -88,8 +130,10 @@ pub fn solve_single<R: OdeRhs, O: OdeOutput>(
         };
     }
     match solver {
-        OdeSolver::Dopri5 => solve_dopri5(rhs, y0, t0, t1, options, output),
-        OdeSolver::Tsit5 => solve_tsit5(rhs, y0, t0, t1, options, output),
+        OdeSolver::Dopri5 => {
+            solve_dopri5_with_workspace(rhs, y0, t0, t1, options, output, workspace)
+        }
+        OdeSolver::Tsit5 => solve_tsit5_with_workspace(rhs, y0, t0, t1, options, output, workspace),
         OdeSolver::FixedDopri5 => {
             solve_fixed_step(rhs, y0, t0, t1, options, output, FixedStepper::Dopri5)
         }

@@ -612,3 +612,19 @@ def test_cuda_projection_agrees_with_cpu():
                 **options,
             )
             np.testing.assert_allclose(cpu.values, reused.values, atol=2e-13)
+
+
+def test_grid_shared_initial_states_and_duplicate_parameters():
+    prepared, _, _ = model()
+    rows = states()
+    axis = [0.3, -0.7, 0.3]
+    common = dict(solver="dense_eig", output="full", parallel=False, collect_stats=True)
+    result = grid_scan(prepared, None, (0., 0.7), scan={"delta": axis}, rho0_batch=rows, **common)
+    ref = solve_lindblad_batch(
+        prepared, np.tile(rows, (len(axis), 1, 1)), (0., 0.7),
+        parameter_slots=["delta"], parameter_batch=np.repeat(axis, len(rows))[:, None], **common
+    )
+    np.testing.assert_allclose(result.values, ref.values, atol=1e-13)
+    np.testing.assert_array_equal(result.parameter_values, ref.parameter_values)
+    assert result.trajectory_count == len(axis) * len(rows)
+    assert result.solver_stats["factorization_count"] == 2

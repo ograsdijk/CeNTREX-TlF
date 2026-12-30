@@ -14,7 +14,6 @@ The main use cases are:
 
 import warnings
 from dataclasses import dataclass
-from itertools import product
 from typing import (
     Any,
     Callable,
@@ -664,9 +663,8 @@ def get_indices_quantumnumbers_base(
 ) -> npt.NDArray[np.int_]:
     """Find state indices matching quantum number selection criteria.
 
-    Core implementation for filtering states by quantum numbers. Generates all
-    combinations of specified quantum numbers and returns indices of states matching
-    ANY combination (OR logic between combinations, AND logic within each combination).
+    Match any requested value within a field and require all specified fields
+    to match. Each field is evaluated once per state.
 
     Args:
         qn_selector (QuantumSelector): Quantum number selection criteria. Each field
@@ -709,121 +707,38 @@ def get_indices_quantumnumbers_base(
     if len(QN) == 0:
         return np.array([], dtype=np.int_)
 
-    # Extract quantum numbers based on state type
-    first_element = QN[0]
-    if isinstance(first_element, CoupledState):
-        QN_coupled = cast(Sequence[CoupledState], QN)
-        Js: npt.NDArray[np.int_] = np.array([s.largest.J for s in QN_coupled])
-        F1s: npt.NDArray[np.floating] = np.array([s.largest.F1 for s in QN_coupled])
-        Fs: npt.NDArray[np.int_] = np.array([s.largest.F for s in QN_coupled])
-        mFs: npt.NDArray[np.floating] = np.array([s.largest.mF for s in QN_coupled])
-        estates: npt.NDArray[Any] = np.array(
-            [s.largest.electronic_state for s in QN_coupled]
-        )
-        Ps: npt.NDArray[Any] = np.array([s.largest.P for s in QN_coupled])
-    elif isinstance(first_element, CoupledBasisState):
-        QN_basis = cast(Sequence[CoupledBasisState], QN)
-        Js = np.array([s.J for s in QN_basis])
-        F1s = np.array([s.F1 for s in QN_basis])
-        Fs = np.array([s.F for s in QN_basis])
-        mFs = np.array([s.mF for s in QN_basis])
-        estates = np.array([s.electronic_state for s in QN_basis])
-        Ps = np.array([s.P for s in QN_basis])
+    if isinstance(QN[0], CoupledState):
+        labels = [s.largest for s in cast(Sequence[CoupledState], QN)]
+    elif isinstance(QN[0], CoupledBasisState):
+        labels = list(cast(Sequence[CoupledBasisState], QN))
     else:
         raise TypeError(
-            f"get_indices_quantumnumbers_base() only supports CoupledState and "
-            f"CoupledBasisState types, got {type(first_element)}"
+            "get_indices_quantumnumbers_base() only supports CoupledState and "
+            f"CoupledBasisState types, got {type(QN[0])}"
         )
 
-    # Generate all combinations of quantum numbers to match
-    # Convert scalar values to lists for uniform handling
-    fields: List[List[Any]] = []
-
-    # Process J
-    J_selector = qn_selector.J
-    if J_selector is None:
-        fields.append([None])
-    elif isinstance(J_selector, (list, tuple, np.ndarray)):
-        fields.append(list(J_selector))
-    else:
-        fields.append([J_selector])
-
-    # Process F1
-    F1_selector = qn_selector.F1
-    if F1_selector is None:
-        fields.append([None])
-    elif isinstance(F1_selector, (list, tuple, np.ndarray)):
-        fields.append(list(F1_selector))
-    else:
-        fields.append([F1_selector])
-
-    # Process F
-    F_selector = qn_selector.F
-    if F_selector is None:
-        fields.append([None])
-    elif isinstance(F_selector, (list, tuple, np.ndarray)):
-        fields.append(list(F_selector))
-    else:
-        fields.append([F_selector])
-
-    # Process mF
-    mF_selector = qn_selector.mF
-    if mF_selector is None:
-        fields.append([None])
-    elif isinstance(mF_selector, (list, tuple, np.ndarray)):
-        fields.append(list(mF_selector))
-    else:
-        fields.append([mF_selector])
-
-    # Process electronic
-    electronic_selector = qn_selector.electronic
-    if electronic_selector is None:
-        fields.append([None])
-    elif isinstance(electronic_selector, (list, tuple, np.ndarray)):
-        fields.append(list(electronic_selector))
-    else:
-        fields.append([electronic_selector])
-
-    # Process P (parity)
-    P_selector = qn_selector.P
-    if P_selector is None:
-        fields.append([None])
-    elif callable(P_selector):
-        # If P is a callable, we need to handle it differently
-        # Apply the callable to each state individually
-        # For now, treat it as selecting all states and filter later
-        fields.append([P_selector])
-    elif isinstance(P_selector, (list, tuple, np.ndarray)):
-        fields.append(list(P_selector))
-    else:
-        fields.append([P_selector])
-
-    combinations = product(*fields)
-
-    # Build combined mask for all matching states
-    mask = np.zeros(len(QN), dtype=bool)
-    mask_all = np.ones(len(QN), dtype=bool)
-
-    for J_val, F1_val, F_val, mF_val, estate_val, P_val in combinations:
-        # Generate masks for each quantum number
-        # If value is None, match all states (no filtering)
-        mask_J = (Js == J_val) if J_val is not None else mask_all
-        mask_F1 = (F1s == F1_val) if F1_val is not None else mask_all
-        mask_F = (Fs == F_val) if F_val is not None else mask_all
-        mask_mF = (mFs == mF_val) if mF_val is not None else mask_all
-        mask_es = (estates == estate_val) if estate_val is not None else mask_all
-
-        # Handle P (parity) - can be None, a value, or a callable
-        if callable(P_val):
-            # Apply callable to each state individually
-            mask_P = np.array([P_val(s) for s in QN], dtype=bool)
-        elif P_val is not None:
-            mask_P = Ps == P_val
-        else:
-            mask_P = mask_all
-
-        # Combine masks: state must match ALL specified quantum numbers
-        mask = mask | (mask_J & mask_F1 & mask_F & mask_mF & mask_es & mask_P)
+    # OR within a field, AND across fields. A wildcard matches the whole field.
+    mask = np.ones(len(QN), dtype=bool)
+    for attr, criterion in (
+        ("J", qn_selector.J),
+        ("F1", qn_selector.F1),
+        ("F", qn_selector.F),
+        ("mF", qn_selector.mF),
+        ("electronic_state", qn_selector.electronic),
+        ("P", qn_selector.P),
+    ):
+        if criterion is None:
+            continue
+        choices = list(criterion) if isinstance(criterion, (list, tuple, np.ndarray)) else [criterion]
+        if any(value is None for value in choices):
+            continue
+        accepted = {value for value in choices if not callable(value)}
+        matches = np.array([getattr(state, attr) in accepted for state in labels], dtype=bool)
+        if attr == "P":
+            for predicate in choices:
+                if callable(predicate):
+                    matches |= np.array([predicate(state) for state in QN], dtype=bool)
+        mask &= matches
 
     # Return indices in requested format
     if mode == "python":

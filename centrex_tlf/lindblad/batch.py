@@ -9,6 +9,8 @@ import numpy as np
 import numpy.typing as npt
 import sympy as smp
 
+from ._density_support import validate_density_reduction
+from ._solver_common import _normalize_saveat, _solver_stats_dict
 from .events import normalize_stop_event
 from .integral_output import (
     FULL_AND_INTEGRAL_OUTPUT,
@@ -51,27 +53,6 @@ def _normalize_t_span(t_span: Sequence[float]) -> tuple[float, float]:
     return (float(t_span[0]), float(t_span[1]))
 
 
-def _normalize_saveat(
-    saveat: None | float | Sequence[float] | npt.NDArray[np.floating],
-    t_span: tuple[float, float],
-    save_start: bool,
-) -> None | np.ndarray:
-    if saveat is None:
-        return None
-    if isinstance(saveat, float | int | np.floating | np.integer):
-        step = float(saveat)
-        if step <= 0:
-            raise ValueError("saveat step must be positive")
-        values = np.arange(t_span[0], t_span[1] + 0.5 * step, step, dtype=np.float64)
-    else:
-        values = np.asarray(saveat, dtype=np.float64)
-        if np.any(np.diff(values) < 0):
-            raise ValueError("saveat must be sorted in increasing order")
-    if not save_start and values.size > 0 and np.isclose(values[0], t_span[0]):
-        values = values[1:]
-    return values
-
-
 def _pack_rho0_batch(prepared: PreparedLindbladProblem, rho0_batch: np.ndarray) -> np.ndarray:
     batch = np.asarray(rho0_batch)
     if batch.ndim == 2:
@@ -81,6 +62,11 @@ def _pack_rho0_batch(prepared: PreparedLindbladProblem, rho0_batch: np.ndarray) 
                 "2D rho0_batch must have shape (n_trajectories, packed_len); "
                 f"expected packed_len={prepared.layout.packed_len}, got {packed.shape[1]}"
             )
+        if packed.strides[0] == 0:
+            from .. import centrex_tlf_rust
+
+            if getattr(centrex_tlf_rust, "shared_batch_input", False):
+                return packed
         return np.ascontiguousarray(packed)
     if batch.ndim != 3:
         raise ValueError(
@@ -130,22 +116,6 @@ def _parameter_slot_names(parameter_slots: Sequence[ParameterSlot] | None) -> li
     return [_parameter_slot_name(slot) for slot in parameter_slots]
 
 
-def _solver_stats_dict(
-    solver_stats: Any,
-    *,
-    solver: str,
-    saved_points: int,
-    elapsed_seconds: float,
-) -> dict[str, Any]:
-    stats = dict(solver_stats)
-    stats["solver"] = solver
-    stats.setdefault("function_evaluations", stats.get("rhs_calls", 0))
-    stats.setdefault("saved_points", saved_points)
-    stats.setdefault("rhs_seconds", elapsed_seconds)
-    stats.setdefault("total_seconds", elapsed_seconds)
-    return stats
-
-
 def solve_lindblad_batch(
     prepared: PreparedLindbladProblem,
     rho0_batch: npt.NDArray[np.complex128] | npt.NDArray[np.float64],
@@ -156,6 +126,7 @@ def solve_lindblad_batch(
     solver: str = "dopri5",
     execution_mode: str | None = None,
     use_split_input_rhs: bool = True,
+    density_reduction: str = "auto",
     abstol: float = 1e-7,
     reltol: float = 1e-4,
     dt: float = 1e-8,
@@ -172,6 +143,7 @@ def solve_lindblad_batch(
     dense_output: bool = True,
     parallel: bool = True,
     threads: int | None = None,
+    simd_lanes: int = 1,
     metadata: Mapping[str, Any] | None = None,
     stop_event: Any | None = None,
     evolution_device: str = "cpu",
@@ -179,6 +151,7 @@ def solve_lindblad_batch(
     profile_startup: bool = False,
     dense_session: Any = None,
     cuda_options: Any = None,
+    cuda_session: Any = None,
 ) -> LindbladBatchResult:
     """Solve a batch of Lindblad trajectories.
 
@@ -197,6 +170,12 @@ def solve_lindblad_batch(
     :class:`CudaSolverOptions`; ``dt`` is a prescribed step and tolerances do
     not control accuracy. Additional density snapshots are in result metadata.
 
+    With the default structured CPU mode and AVX2/FMA, set ``simd_lanes``
+    to 2, 4 or 8 to share an adaptive step across adjacent initial states.
+    Each group uses the worst per-trajectory RMS error and one Hamiltonian.
+    Statistics count group steps and group RHS calls. The default (1) steps
+    trajectories independently. Larger groups reduce available parallelism.
+
     For repeated solves with unchanged initial matrices, prepack once with
     ``packed = prepared.layout.pack_batch(rho0_batch)`` and reuse ``packed``.
     The packed array is a snapshot; regenerate it when initial states change.
@@ -206,13 +185,41 @@ def solve_lindblad_batch(
     observable along the solver stages independently of ``saveat``. Set
     ``integral_method="sampled"`` and provide ``integral_saveat`` to choose an
     independent trapezoidal integration grid.
+
+    density_reduction="auto" uses exact independent Hamiltonian blocks
+    when at least half the density coordinates can be omitted. Set "off"
+    to disable or "on" to require the block algorithm. This applies to
+    structured Rust CPU DOPRI5/Tsit5 with AVX2/FMA and no event.
+    With multiple SIMD lanes only "on" enables reduction, and every
+    initial state in the batch must be compatible.
+    Cross-block initial coherences require the full algorithm.
     """
+    validate_density_reduction(density_reduction, solver, evolution_device)
     if execution_mode is None:
         execution_mode = (
             "expanded_sparse"
             if evolution_device == "cuda" or solver == "dense_eig"
             else DEFAULT_CPU_EXECUTION_MODE
         )
+    if (
+        isinstance(simd_lanes, bool)
+        or not isinstance(simd_lanes, int | np.integer)
+        or simd_lanes not in (1, 2, 4, 8)
+    ):
+        raise ValueError("simd_lanes must be 1, 2, 4 or 8")
+    if simd_lanes != 1:
+        if (
+            evolution_device != "cpu"
+            or solver not in {"dopri5", "tsit5"}
+            or execution_mode != DEFAULT_CPU_EXECUTION_MODE
+        ):
+            raise ValueError(
+                "simd_lanes requires CPU dopri5 or tsit5 with the default structured mode"
+            )
+        if parameter_batch is not None or parameter_slots is not None or stop_event is not None:
+            raise ValueError("simd_lanes requires shared parameters and no stop_event")
+    if cuda_session is not None and (evolution_device != "cuda" or solver == "dense_eig"):
+        raise ValueError("cuda_session applies only to CUDA ODE integration")
     if evolution_device == "cuda" and solver != "dense_eig":
         from .cuda import _solve_cuda_batch
 
@@ -241,6 +248,7 @@ def solve_lindblad_batch(
             collect_stats=collect_stats,
             metadata=metadata,
             cuda_options=cuda_options,
+            cuda_session=cuda_session,
             execution_mode=execution_mode,
             dense_output=dense_output,
         )
@@ -404,6 +412,8 @@ def solve_lindblad_batch(
         event_spec,
         bool(use_split_input_rhs),
         rust_integral_method,
+        **({"density_reduction": density_reduction} if density_reduction != "auto" else {}),
+        **({"simd_lanes": int(simd_lanes)} if simd_lanes != 1 else {}),
     )
     elapsed = time.perf_counter() - start
 
@@ -432,6 +442,9 @@ def solve_lindblad_batch(
         values = values.reshape((trajectory_count, int(time_count), int(width)))
 
     result_metadata = {} if metadata is None else dict(metadata)
+    if simd_lanes != 1:
+        result_metadata["simd_lanes"] = int(simd_lanes)
+        result_metadata["simd_groups"] = (trajectory_count + int(simd_lanes) - 1) // int(simd_lanes)
     if event_spec is not None:
         result_metadata["event_triggered"] = np.asarray(
             solver_stats.get("event_triggered_by_trajectory", []),
@@ -492,7 +505,8 @@ def parameter_scan(
         packed = prepared.layout.pack(np.asarray(rho, dtype=np.complex128))
     else:
         raise ValueError("rho0 must be a packed vector or density matrix")
-    rho0_batch = np.repeat(packed.reshape(1, -1), values.shape[0], axis=0)
+    # Preserve one physical row for Rust. Other backends pack their own inputs.
+    rho0_batch = np.broadcast_to(packed, (values.shape[0], packed.size))
     return solve_lindblad_batch(
         prepared,
         rho0_batch,
@@ -519,6 +533,16 @@ def grid_scan(
     pass ``integral_method="sampled"`` with ``integral_saveat`` to choose a
     separate trapezoidal integration grid.
     """
+    if kwargs.get("cuda_session") is not None and (
+        kwargs.get("evolution_device") != "cuda" or kwargs.get("solver") == "dense_eig"
+    ):
+        raise ValueError("cuda_session applies only to CUDA ODE integration")
+    density_reduction = kwargs.pop("density_reduction", "auto")
+    validate_density_reduction(
+        density_reduction, kwargs.get("solver", "dopri5"), kwargs.get("evolution_device", "cpu")
+    )
+    if kwargs.pop("simd_lanes", 1) != 1:
+        raise ValueError("simd_lanes requires shared parameters and is unavailable for grid_scan")
     if not scan:
         raise ValueError("scan must contain at least one parameter")
     if kwargs.get("execution_mode") is None:
@@ -681,6 +705,7 @@ def grid_scan(
         event_spec,
         use_split_input_rhs,
         rust_integral_method,
+        **({"density_reduction": density_reduction} if density_reduction != "auto" else {}),
     )
     elapsed = time.perf_counter() - start
     dtype = np.float64 if output in {"populations", *weighted_outputs} else np.complex128

@@ -196,6 +196,10 @@ class TransitionFieldGrid:
     package_version: str = field(default_factory=_package_version)
     label_scheme: str | None = None
     labels_are_names: bool = False
+    _label_indices: dict[Hashable, list[int]] | None = field(default=None, init=False, repr=False)
+    _line_interp: dict[tuple[Hashable, bool | None], tuple[PchipInterpolator, ...]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
     _interp: dict[str, PchipInterpolator] = field(default_factory=dict, repr=False)
 
     # ------------------------------------------------------------------ build
@@ -514,17 +518,48 @@ class TransitionFieldGrid:
         and raises `LookupError` when no component has that name. On other
         grids an empty list means the line is not in the grid.
         """
-        if self.labels_are_names:
-            name = _label_name(label)
-            selected = [k for k, lbl in enumerate(self.labels) if lbl == name]
-            if not selected:
-                raise LookupError(f"no component is labelled {name!r} in this reloaded grid")
-        else:
-            selected = [k for k, lbl in enumerate(self.labels) if lbl == label]
-        allowed = self.parity_allowed
+        if self._label_indices is None:
+            indices: dict[Hashable, list[int]] = {}
+            for k, item in enumerate(self.labels):
+                indices.setdefault(item, []).append(k)
+            self._label_indices = indices
+        key = _label_name(label) if self.labels_are_names else label
+        selected = self._label_indices.get(key, [])
+        if self.labels_are_names and not selected:
+            raise LookupError(f"no component is labelled {key!r} in this reloaded grid")
+        # Only inspect the parents of the requested line.
+        allowed = {
+            k: self.lower_parents[self.component_lower[k]].parity
+            != self.upper_parents[self.component_upper[k]].parity
+            for k in selected
+        }
         if parity_allowed is not None:
             selected = [k for k in selected if bool(allowed[k]) == parity_allowed]
-        v = self._values(E)
+        field_value = self._check_E(E)
+        if not selected:
+            return []
+        cache_key = (key, parity_allowed)
+        interpolators = self._line_interp.get(cache_key)
+        if interpolators is None:
+            lower = self.component_lower[selected]
+            upper = self.component_upper[selected]
+            interpolators = tuple(
+                PchipInterpolator(self.E_fields, values[:, columns], axis=0)
+                for values, columns in (
+                    (self.lower_energies_Hz, lower),
+                    (self.upper_energies_Hz, upper),
+                    (self.strengths, selected),
+                    (self.lower_purity, lower),
+                    (self.upper_purity, upper),
+                )
+            )
+            # Bound memory when a scan requests many different lines.
+            if len(self._line_interp) >= 16:
+                self._line_interp.clear()
+            self._line_interp[cache_key] = interpolators
+        el, eu, strengths, pl, pu = (interp(field_value) for interp in interpolators)
+        frequencies = self.frequency_origin_Hz + eu - el
+        strengths = np.maximum(strengths, 0.0)
         return [
             TransitionComponent(
                 label=self.labels[k],
@@ -532,13 +567,13 @@ class TransitionFieldGrid:
                 upper=self.upper_parents[self.component_upper[k]],
                 q=int(self.component_q[k]),
                 E=float(E),
-                frequency_Hz=float(v["frequency_Hz"][k]),
-                strength=float(v["strength"][k]),
-                lower_purity=float(v["lower_purity"][k]),
-                upper_purity=float(v["upper_purity"][k]),
+                frequency_Hz=float(frequencies[j]),
+                strength=float(strengths[j]),
+                lower_purity=float(pl[j]),
+                upper_purity=float(pu[j]),
                 parity_allowed=bool(allowed[k]),
             )
-            for k in selected
+            for j, k in enumerate(selected)
         ]
 
     def strength(

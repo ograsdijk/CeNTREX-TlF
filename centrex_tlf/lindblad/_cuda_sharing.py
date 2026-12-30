@@ -224,6 +224,7 @@ extern "C" __global__ void validate(const double* y,long D,int* error){long x=(l
         offdiag, diagonal, _, positions = model
         pairs = {k: _split(compiler, compiler.coefficients[k], varying) for k in used}
         keys, mapping, amplitudes = {}, {}, []
+        self._amplitude_functions = []
         symbols = [smp.Symbol(f"p{k}", real=True) for k in range(parameters.shape[1])]
         for k, pair in pairs.items():
             mapping[k] = -1
@@ -234,15 +235,17 @@ extern "C" __global__ void validate(const double* y,long D,int* error){long x=(l
             if key not in keys:
                 valid = not any(str(f.func).startswith("helper_") for f in key.atoms(smp.Function))
                 if valid:
+                    evaluate = smp.lambdify(symbols, key, "numpy")
                     with np.errstate(all="ignore"):
                         value = np.broadcast_to(
-                            np.asarray(smp.lambdify(symbols, key, "numpy")(*parameters.T), complex),
+                            np.asarray(evaluate(*parameters.T), complex),
                             (self.B,),
                         )
                     valid = np.isfinite(value).all() and np.all(value.imag == 0)
                 keys[key] = len(amplitudes) if valid else -1
                 if valid:
                     amplitudes.append(value.real)
+                    self._amplitude_functions.append(evaluate)
             mapping[k] = keys[key]
         if not amplitudes:
             self.h_reason = "nonseparable_or_nonreal_offdiagonal"
@@ -290,3 +293,15 @@ extern "C" __global__ void validate(const double* y,long D,int* error){long x=(l
             if len(amplitudes) == 1
             else "multiple_components"
         )
+
+    def updated_amplitudes(self, parameters):
+        # Component graphs store host-factored real amplitudes on the device.
+        # Re-evaluate them for every replay, including common parameter shifts.
+        values = np.empty_like(self.amplitudes, order="C")
+        with np.errstate(all="ignore"):
+            for row, evaluate in zip(values, self._amplitude_functions, strict=True):
+                value = np.asarray(evaluate(*parameters.T), complex)
+                if not np.isfinite(value).all() or np.any(value.imag):
+                    return None
+                row[:] = value.real
+        return values

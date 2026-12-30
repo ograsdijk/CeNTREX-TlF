@@ -780,6 +780,7 @@ def _solve_dense_batch(
     t_span: Sequence[float],
     *,
     parameter_batch: Any = None,
+    _grid: bool = False,
     parameter_slots: Any = None,
     execution_mode: str = "expanded_sparse",
     saveat: Any = None,
@@ -848,14 +849,19 @@ def _solve_dense_batch(
     if parameter_batch is not None:
         parameter_values = np.asarray(parameter_batch, complex)
         if (
-            parameter_values.shape != (len(packed), len(names or []))
+            parameter_values.ndim != 2
+            or parameter_values.shape[1] != len(names or [])
+            or (not _grid and len(parameter_values) != len(packed))
             or not np.isfinite(parameter_values).all()
         ):
             raise ValueError(
                 "parameter_batch must be finite with shape (trajectories, parameter_slots)"
             )
     groups: dict[tuple[complex, ...], list[int]] = {}
-    for i in range(len(packed)):
+    # Group duplicate grid points once. All points share one initial-state batch.
+    points = len(parameter_values) if _grid and parameter_values is not None else len(packed)
+    total = points * len(packed) if _grid else points
+    for i in range(points):
         key = () if parameter_values is None else tuple(parameter_values[i])
         groups.setdefault(key, []).append(i)
     options = dict(
@@ -867,7 +873,7 @@ def _solve_dense_batch(
             indices,
             (
                 dict(zip(names or [], key, strict=False)),
-                packed[indices],
+                packed if _grid else packed[indices],
                 options,
                 times,
                 evolution_device == "cuda",
@@ -889,8 +895,13 @@ def _solve_dense_batch(
     def put(indices: list[int], array: np.ndarray) -> None:
         nonlocal values
         if values is None:
-            values = np.empty((len(packed), *array.shape[1:]), array.dtype)
-        values[indices] = array
+            values = np.empty((total, *array.shape[1:]), array.dtype)
+        if _grid:
+            for point in indices:
+                start = point * len(packed)
+                values[start : start + len(packed)] = array
+        else:
+            values[indices] = array
 
     def flush() -> None:
         nonlocal pending_bytes
@@ -1016,9 +1027,9 @@ def _solve_dense_batch(
         values,
         output,
         None if output_indices is None else list(output_indices),
-        len(packed),
+        total,
         names,
-        parameter_values,
+        np.repeat(parameter_values, len(packed), axis=0) if _grid else parameter_values,
         stats if collect_stats else None,
         {} if metadata is None else dict(metadata),
     )
@@ -1077,10 +1088,11 @@ def _dense_grid_scan(
     parameters = np.stack([a.ravel() for a in mesh], axis=1)
     result = _solve_dense_batch(
         prepared,
-        np.tile(packed, (len(parameters), 1)),
+        packed,
         t_span,
         parameter_slots=list(scan),
-        parameter_batch=np.repeat(parameters, len(packed), axis=0),
+        parameter_batch=parameters,
+        _grid=True,
         **kwargs,
     )
     names = _parameter_slot_names(list(scan)) or []

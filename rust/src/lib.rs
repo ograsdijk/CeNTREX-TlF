@@ -399,6 +399,7 @@ fn generate_coupling_matrix_py<'py>(
 
 #[pymodule]
 fn centrex_tlf_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("shared_batch_input", true)?;
     m.add_function(wrap_pyfunction!(generate_uncoupled_hamiltonian_X_py, m)?)?;
     m.add_function(wrap_pyfunction!(generate_coupled_hamiltonian_B_py, m)?)?;
     m.add_function(wrap_pyfunction!(

@@ -11,6 +11,16 @@ from centrex_tlf.hamiltonian.reduced_hamiltonian import (
 )
 
 
+def _x_reference_shift(qn):
+    """Convert the old fixture's diagonal rotational term to H&N in rad/s."""
+    shift = []
+    for state in qn:
+        basis = state.largest
+        L = basis.J * (basis.J + 1) if basis.electronic_state == states.ElectronicState.X else 0
+        shift.append(41.75 * L - 19.4285 * L**2 - 0.00205386 * L**3)
+    return np.diag(2 * np.pi * np.array(shift))
+
+
 def test_generate_reduced_X_hamiltonian():
     X_states_approx = states.generate_coupled_states_ground(Js=[0, 1, 2, 3])
 
@@ -30,7 +40,7 @@ def test_generate_reduced_X_hamiltonian():
     # instead of raw matrix elements.
     np.testing.assert_allclose(
         np.sort(np.linalg.eigvalsh(H_reduced.H)),
-        np.sort(np.linalg.eigvalsh(H_reduced_test.H)),
+        np.sort(np.linalg.eigvalsh(H_reduced_test.H + _x_reference_shift(H_reduced_test.QN_basis))),
         rtol=1e-15,
         atol=5e-2,
     )
@@ -147,7 +157,7 @@ def test_generate_total_reduced_hamiltonian():
 
     np.testing.assert_allclose(
         H_reduced_total.H_int,
-        H_reduced_total_test.H_int,
+        H_reduced_total_test.H_int + _x_reference_shift(H_reduced_total_test.QN),
         rtol=1e-15,
         atol=5e-2,
     )
