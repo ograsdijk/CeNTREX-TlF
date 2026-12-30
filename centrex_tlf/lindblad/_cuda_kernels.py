@@ -177,6 +177,133 @@ extern "C" __global__ void component_rhs(const double* y,double* out,const int* 
 """
 
 
+SINGLE_HEADER = r"""
+__device__ __forceinline__ void readpk(const float* y,int i,int j,int b,int B,int n,long P,float& r,float& v){
+ long q=density_pk(i,j,n);if(q<0){r=0.f;v=0.f;return;}long x=q*B+b;r=y[x];v=(i>j?-1.f:1.f)*y[P+x];
+}
+extern "C" __global__ void to_single(const double* source,float* target,long D,const double* clock,int skip){
+ long x=(long)blockIdx.x*blockDim.x+threadIdx.x;if(x>=D||(skip&&clock[3]!=0.))return;target[x]=(float)source[x];
+}
+"""
+
+
+def single_couplings(source: str) -> str:
+    """Use FP32 for commutator products in the kernels of this module.
+
+    State, diagonal, decay and Runge-Kutta sums keep FP64, and so do the products
+    for populations, which would otherwise let the trace drift. The others read
+    FP32 copies made once per stage: converting inside the sums would use the
+    slow FP64 units for every term.
+    """
+    doubles = ",const double* yd,const double* hrd,const double* hid"
+    product_sum = (
+        "for(int q=ptr[i];q<ptr[i+1];q++){double g,z;readpk(yd,col[q],j,b,B,n,P,g,z);"
+        "long h=(long)q*HB+(HB==1?0:b);a=fma(hrd[h],z,a);a=fma(hid[h],g,a);}"
+    )
+    copies = ",const float* yc,const float* hrc,const float* hic"
+    h_old, h_new = "const double* hr,const double* hi,", "const float* hr,const float* hi,"
+
+    def change(text: str, *pairs: tuple) -> str:
+        for old, new, count in pairs:
+            if text.count(old) != count:
+                raise RuntimeError(f"CUDA kernel source changed near {old!r}")
+            text = text.replace(old, new)
+        return text
+
+    parts = source.split("__global__ void ")
+    for index, part in enumerate(parts):
+        name = part.split("(", 1)[0]
+        if name == "product":
+            part = change(
+                part,
+                ("const double* y,", "const float* y,", 1),
+                (h_old, h_new, 1),
+                ("int skip){", "int skip" + doubles + "){", 1),
+                ("double r=0.,v=0.;", "float r=0.f,v=0.f;", 1),
+                ("double u,w;", "float u,w;", 1),
+                (
+                    " ar[x]=r;ai[x]=v;",
+                    " ar[x]=r;ai[x]=v;\n if(i==j){double a=0.;" + product_sum + "ai[x]=a;}",
+                    1,
+                ),
+            )
+        elif name == "product_tile":
+            part = change(
+                part,
+                ("const double* y,", "const float* y,", 1),
+                (h_old, h_new, 1),
+                ("__shared__ double", "__shared__ float", 1),
+                ("int skip){", "int skip" + doubles + "){", 1),
+                ("double r=0.,v=0.;", "float r=0.f,v=0.f;", 2),
+                (
+                    "ar[out]=r;ai[out]=v;",
+                    "ar[out]=r;ai[out]=v;\n  if(i==j){double a=0.;" + product_sum + "ai[out]=a;}",
+                    1,
+                ),
+            )
+        elif name in {"direct_rhs", "component_rhs"}:
+            component = name == "component_rhs"
+            population_h = (
+                "double r,w;component_h(k,b,B,hr,hi,groups,offsets,amplitude,r,w);"
+                if component
+                else "long h=(long)k*HB+(HB==1?0:b);double r=hr[h],w=hi[h];"
+            )
+            # Redirect the existing sums before adding the FP64 population sum.
+            if component:
+                part = change(
+                    part,
+                    (
+                        "double r,w;component_h(k,b,B,hr,hi,groups,offsets,amplitude,r,w);",
+                        "float r,w;component_h(k,b,B,hrc,hic,groups,offsets,ac,r,w);",
+                        2,
+                    ),
+                )
+            else:
+                part = change(
+                    part,
+                    ("fma(hr[h]", "fma(hrc[h]", 4),
+                    ("fma(-hi[h]", "fma(-hic[h]", 2),
+                    ("fma(hi[h]", "fma(hic[h]", 2),
+                )
+            part = change(
+                part,
+                (
+                    "int skip){",
+                    "int skip" + copies + (",const float* ac" if component else "") + "){",
+                    1,
+                ),
+                ("double ar=0.,ai=0.,jr=0.,ji=0.;", "float ar=0.f,ai=0.f,jr=0.f,ji=0.f;", 1),
+                ("double u,v;readpk(y,", "float u,v;readpk(yc,", 2),
+                (
+                    " double u=y[x],v=y[P+x],d=",
+                    " double im=(double)ai+(double)ji;\n"
+                    " if(i==j){double a=0.;for(int k=ptr[i];k<ptr[i+1];k++){double u,v;readpk(y,col[k],j,b,B,n,P,u,v);"
+                    + population_h
+                    + "a=fma(r,v,a);a=fma(w,u,a);}im=2.*a;}\n double u=y[x],v=y[P+x],d=",
+                    1,
+                ),
+                ("(ai+ji)" if component else "r=ai+ji", "im" if component else "r=im", 1),
+                ("jr-ar", "(double)jr-(double)ar", 1),
+            )
+        elif name == "build_remainder":
+            # Add an FP32 overload of the helper that follows this kernel.
+            start = part.index("__device__ __forceinline__ void component_h(")
+            end = part.index('extern "C"', start)
+            overload = change(
+                part[start:end],
+                (h_old, h_new, 1),
+                (
+                    "const double* amplitude,double& r,double& w",
+                    "const float* amplitude,float& r,float& w",
+                    1,
+                ),
+                ("double a=groups[k]<0?1.:", "float a=groups[k]<0?1.f:", 1),
+            )
+            part = part[:end] + overload + part[end:]
+        parts[index] = part
+    return "__global__ void ".join(parts)
+
+
 def tile_kernel(n: int, tile: int) -> str:
     return r"""
 extern "C" __global__ void product_tile(const double* y,double* ar,double* ai,const int* ptr,const int* col,

@@ -5,15 +5,21 @@ rotational, hyperfine, Zeeman, and Stark parameters for the X (ground) and
 B (excited) electronic states.
 
 References:
+    NIST Diatomic Spectral Database (SRD 114). The TlF constants table at
+    physics.nist.gov/PhysRefData/MolSpec/Diatomic/Html/Tables/TlF.html returns
+    404 as of 2026-11-30 (also via NIST's own "Constants Data" link), so the
+    archived snapshot below is cited. Live TlF entry page and line list
+    (205TlF and 203TlF microwave lines):
+        https://physics.nist.gov/cgi-bin/MolSpec/mole.pl?prefix=di&molecule=TlF&type=fancy
+        https://physics.nist.gov/cgi-bin/MolSpec/disearch.pl?molecule=TlF&x205Tl19F=1&x203Tl19F=1&units=MHz
+
     X-state rotational constants:
-        NIST Diatomic Spectral Database, TlF table (Dunham coefficients Y_kl
-        compiled from the spectroscopy of Lovas & Tiemann):
-        https://physics.nist.gov/PhysRefData/MolSpec/Diatomic/Html/Tables/TlF.html
+        Hoeft & Nair (1987), Table 2, https://doi.org/10.1007/BF01385465
 
     X-state permanent dipole moment:
         NIST Diatomic Spectral Database, TlF table (vibrationally resolved
         mu_v values):
-        https://physics.nist.gov/PhysRefData/MolSpec/Diatomic/Html/Tables/TlF.html
+        https://web.archive.org/web/20260109163733/https://physics.nist.gov/PhysRefData/MolSpec/Diatomic/Html/Tables/TlF.html
 
     X-state hyperfine constants (c1, c2, c4):
         Values used for the CeNTREX TlF X-state effective Hamiltonian, consistent
@@ -36,12 +42,27 @@ References:
         University Press (1956), for the general formalism).
 
     B-state constants:
-        Meijer & Sartakov, arXiv:1911.10734, Table I, based on a refit of the
-        spectroscopy in Norrgard et al., Phys. Rev. A 95, 062506 (2017),
-        arXiv:1702.02548. H retains the original 2017 fitted sign; the 2020
-        table prints the opposite sign. See H_const below for this unresolved
-        source discrepancy. The B-state dipole moment is from Clayburn et al.,
+        Meijer & Sartakov, Phys. Rev. A 101, 042506 (2020), arXiv:1911.10734,
+        Table 1: a single-Hamiltonian refit of the 131 hyperfine splittings of
+        Norrgard et al., Phys. Rev. A 95, 062506 (2017), arXiv:1702.02548
+        (standard deviation of the fit 8 MHz). It supersedes the separate
+        e/f-parity fits of the 2017 paper, which did not treat Lambda-doubling
+        correctly (Clayburn et al. 2020). Fitted: h1(Tl) = 28789(34),
+        h1(F) = 861(17), C_I(Tl) = -7.83(43), C'_I(Tl) = 11.17(85) MHz
+        (42, 20, 1.57 and 3.00 MHz when scaled by the fit's sqrt(Q)). Held
+        fixed from the 2017 paper: B, D, H and q. C_I(F) and C'_I(F) are
+        consistent with zero (within 0.1 and 0.3 MHz) and are not modelled.
+        The sextic constant H is negative; see H_const below.
+        The B-state dipole moment is from Clayburn et al.,
         Phys. Rev. A 102, 052802 (2020), arXiv:2007.16101: 2.28(7) D.
+
+        Accuracy: the J~ = 1 hyperfine and Lambda-doublet splittings agree
+        with the direct measurements of Clayburn et al. to 2-4 MHz
+        (tests/hamiltonian/test_B_literature.py); the largest tension is the
+        F1 = 1/2 Lambda-doublet, 16.0 MHz here against 14.4(9) MHz measured.
+        For J' >= 2 the only test is the global fit, so hyperfine positions
+        there carry an uncertainty of about 8 MHz and the Lambda-doublet
+        splittings 2-4 MHz.
 
     B-state lifetime and decay rate Γ:
         Hunter et al., Phys. Rev. A 85, 012511 (2012), arXiv:1110.3748:
@@ -59,9 +80,11 @@ import scipy.constants as cst
 
 __all__ = [
     "B0_X",
+    "B0_X_203",
     "B_LIFETIME",
     "Bohr_magneton_Hz_G",
     "D0_X",
+    "D0_X_203",
     "Debye",
     "Debye_Hz_V_cm",
     "MU_X_E_D",
@@ -69,9 +92,23 @@ __all__ = [
     "MU_X_V1_D",
     "MU_X_V2_D",
     "Y01_X",
+    "Y01_X_203",
     "Y02_X",
+    "Y02_X_203",
     "Y11_X",
+    "Y11_X_203",
     "Y21_X",
+    "Y21_X_203",
+    "H0_X",
+    "H0_X_203",
+    "Y03_X",
+    "Y03_X_203",
+    "Y12_X",
+    "Y12_X_203",
+    "Y31_X",
+    "Y31_X_203",
+    "x_rotational_constants",
+    "x_rotational_energy_hz",
     "Γ",
     "BConstants",
     "ED_XtB",
@@ -120,34 +157,51 @@ Bohr_magneton_Hz_G = cst.value("Bohr magneton in Hz/T") * 1e-4  # Hz/G
 # X-state rotational constants
 # ---------------------------------------------------------------------------
 
-# X-state Dunham coefficients Y_kl for 205Tl19F, from the NIST Diatomic
-# Spectral Database TlF table:
-#     https://physics.nist.gov/PhysRefData/MolSpec/Diatomic/Html/Tables/TlF.html
-# based on the spectroscopy compiled by Lovas & Tiemann, "Microwave Spectral
-# Tables I. Diatomic Molecules" (1974).
-#
-# The Dunham expansion gives the rovibrational term energy as
-#
-#     E(v, J) / h = Σ_{k,l} Y_kl (v + 1/2)^k [J(J + 1)]^l
-#
-# Stored explicitly (rather than only the derived v=0 constants below) since
-# these coefficients may later be used to add vibrationally excited states to
-# CeNTREX-TlF.
-Y01_X = 6689.8736e6  # Hz, Y_01 (rotational constant B_e)
-Y11_X = -45.0843e6  # Hz, Y_11 (vibration-rotation coupling, alpha_e)
-Y21_X = 0.0942e6  # Hz, Y_21 (second-order vibration-rotation coupling, gamma_e)
-Y02_X = -5.84e3  # Hz, Y_02 (centrifugal distortion, -D_e)
+# Hoeft & Nair (1987), Table 2, "This work". All values in Hz.
+# Y03 was calculated for both isotopes. Y31 and Y12 for 203 were
+# mass-scaled and held fixed. These are rotational terms only.
+Y01_X = 6689.87303e6
+Y11_X = -45.08265e6
+Y21_X = 93.259e3
+Y31_X = 0.176e3
+Y02_X = -5.85976e3
+Y12_X = 0.663
+Y03_X = -2.05386e-3
 
-# v=0 rotational constants derived from the Dunham coefficients above:
-#
-#     B_0 = Y01 + Y11/2 + Y21/4
-#     D_0 = -Y02
-#
-# Do not hard-code these separately from the Dunham coefficients; they must
-# stay derived so that a future vibrational-state extension only needs to
-# update Y_kl.
-B0_X = Y01_X + Y11_X / 2 + Y21_X / 4  # Hz; ~6.667355e9
-D0_X = -Y02_X  # Hz; ~5.84e3
+Y01_X_203 = 6695.46739e6
+Y11_X_203 = -45.13902e6
+Y21_X_203 = 93.379e3
+Y31_X_203 = 0.179e3
+Y02_X_203 = -5.87047e3
+Y12_X_203 = 0.664
+Y03_X_203 = -2.05865e-3
+
+
+def x_rotational_constants(isotope: int = 205, v: int = 0) -> tuple[float, float, float]:
+    """Return B_v, D_v and signed H_v in Hz for a Tl mass number."""
+    if isotope == 205:
+        a, b, c, d, e, f, g = Y01_X, Y11_X, Y21_X, Y31_X, Y02_X, Y12_X, Y03_X
+    elif isotope == 203:
+        a, b, c, d, e, f, g = (
+            Y01_X_203, Y11_X_203, Y21_X_203, Y31_X_203, Y02_X_203, Y12_X_203, Y03_X_203
+        )
+    else:
+        raise ValueError("Expected thallium mass number 203 or 205")
+    if v < 0 or int(v) != v:
+        raise ValueError("Expected a nonnegative vibrational quantum number")
+    t = v + 0.5
+    return a + b * t + c * t**2 + d * t**3, -(e + f * t), g
+
+
+B0_X, D0_X, H0_X = x_rotational_constants()
+B0_X_203, D0_X_203, H0_X_203 = x_rotational_constants(203)
+
+
+def x_rotational_energy_hz(J, isotope: int = 205, v: int = 0):
+    """Spin-free X term relative to J=0 at the same v, for scalar or array J."""
+    B, D, H = x_rotational_constants(isotope, v)
+    L = J * (J + 1.0)
+    return B * L - D * L**2 + H * L**3
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +210,7 @@ D0_X = -Y02_X  # Hz; ~5.84e3
 
 # Measured X-state body-fixed permanent electric dipole moment, resolved by
 # vibrational level v, from the NIST Diatomic Spectral Database TlF table:
-#     https://physics.nist.gov/PhysRefData/MolSpec/Diatomic/Html/Tables/TlF.html
+#     https://web.archive.org/web/20260109163733/https://physics.nist.gov/PhysRefData/MolSpec/Diatomic/Html/Tables/TlF.html
 #
 # Reported values and uncertainties (debye):
 #     mu_e = 4.1939(10) D   (equilibrium value)
@@ -222,12 +276,14 @@ class XConstants(HamiltonianConstants):
     Attributes:
         B_rot:
             v=0 rotational constant B_0 (Hz), derived from the Dunham
-            coefficients as B0_X = Y01_X + Y11_X/2 + Y21_X/4.
+            coefficients as B0_X = Y01_X + Y11_X/2 + Y21_X/4 + Y31_X/8.
 
         D_rot:
             Quartic centrifugal-distortion constant for X(v=0) (Hz), derived
-            from the Dunham coefficients as D0_X = -Y02_X. The rotational
-            Hamiltonian uses B_rot J(J+1) - D_rot [J(J+1)]^2.
+            from the Dunham coefficients as D0_X = -Y02_X - Y12_X/2.
+
+        H_rot:
+            Signed sextic constant in Hz multiplying [J(J+1)]^3.
 
         c1:
             Tl nuclear spin-rotation coupling constant (Hz),
@@ -294,6 +350,7 @@ class XConstants(HamiltonianConstants):
     # X-state dipole moment section above for the vibrationally resolved data.
     D_TlF: float = MU_X_V0_D * Debye_Hz_V_cm  # Hz/(V/cm)
     D: float = MU_X_V0_D * Debye  # C·m
+    H_rot: float = H0_X  # Hz, appended to preserve positional arguments
 
 
 @dataclass(unsafe_hash=True)
@@ -313,11 +370,13 @@ class BConstants(HamiltonianConstants):
         H_const:
             Sextic centrifugal-distortion constant H (Hz), multiplying +[J(J+1)]³.
             Norrgard et al. (2017), Eqs. (9)-(10) and Table III, give
-            H = -8.1e-8 MHz = -0.081 Hz. Meijer & Sartakov (2020), Table I,
-            print +8.1e-8 MHz, although the text says H is taken from the
-            2017 fit. We retain the original negative value. The source
-            discrepancy is unresolved; it is not an established operator-
-            convention conversion. Verify it before precision high-J use.
+            H = -8.1(6)e-8 MHz = -0.081 Hz with H_rot = B J² - D J⁴ + H J⁶,
+            in agreement with the earlier -9.0(6)e-8 MHz of Tiemann quoted in
+            the same table. Meijer & Sartakov (2020), Table 1, list 8.1e-8 MHz
+            without a sign while stating that the value is taken from the
+            2017 fit, and give no energy expression; that is a dropped sign,
+            not a different convention. The negative value is correct. The
+            term is 0.65 kHz at J = 4 and only matters at high J.
 
         h1_Tl:
             Tl magnetic hyperfine constant h1(Tl) (Hz).
@@ -344,6 +403,12 @@ class BConstants(HamiltonianConstants):
 
         gL:
             Orbital electronic g-factor used by the model (dimensionless).
+            The Zeeman Hamiltonian is H_Z = +gL μ_B B·L (the electronic
+            moment is antiparallel to L), so levels with positive g_F and
+            positive mF move up in a field along +z. The body-frame value
+            gL·|Ω| = 1 is the isolated-³Π₁ (Σ = 0) assumption; no B-state
+            g-factor has been measured, and nearby electronic states could
+            change it.
 
         gS:
             Spin electronic g-factor used by the uncoupled-basis model

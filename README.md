@@ -20,17 +20,73 @@ Consists of six modules:
 `states` has code to generate states and the classes that describe the `CoupledBasisState`, `UncoupledBasisState` and `State`; where `State` holds multiple `CoupledBasisStates` or `UncoupledBasisStates` with different amplitudes, i.e. when superpositions arise.
 
 ## Lindblad Solver Performance Options
-CPU Rust Lindblad ODE solves default to the tested D+S+U RHS mode, `structured_sparse_dense_diag_soa_single_unpack`, with `cpu_kernel="auto"`. This combines direct diagonal-Hamiltonian terms (D), split real/imaginary accumulation (S), and one density unpack per RHS call (U); the CPU kernel selects AVX2+FMA when supported and falls back safely otherwise. `expanded_sparse` remains available explicitly and is still the CUDA ODE mode.
+
+Prepare a problem once and reuse it across solves and scans. When you rebuild
+an OBE system at a different field, the rotating-frame builder can reuse
+symbolic diagonal expressions. It still evaluates the current energies and
+couplings on every build.
+
+### CPU solves
+
+The default Rust mode, `structured_sparse_dense_diag_soa_single_unpack` (D+S+U),
+handles diagonal terms directly, accumulates real and imaginary parts separately
+and unpacks the density matrix once per RHS call. During preparation,
+`cpu_kernel="auto"` selects AVX2/FMA when supported and falls back safely.
+The AVX2/FMA kernel uses precompiled rows for common system sizes and a dynamic
+width for other sizes. No per-system compilation is required.
+
+DOPRI5 and Tsit5 also vectorize stage arithmetic and single-trajectory error
+estimation on AVX2 CPUs. For loosely connected systems the default
+`density_reduction="auto"` can skip identically zero coherences. See the
+[eligibility rules](README_OBE_SOLVER.md#adaptive-cpu-density-reduction) and
+[paired benchmarks](benchmarks/optimization_screen_042/combined.md).
 
 ```python
-result = solve_lindblad(
-    prepared,
-    rho0,
-    (0.0, t_end),
+from centrex_tlf import lindblad
+
+result = lindblad.solve_lindblad(prepared, rho0, (0.0, t_end))
+```
+
+For several initial states with the same drive, start with independent stepping
+(`simd_lanes=1`). On AVX2/FMA CPUs, `dopri5` and `tsit5` can also group 2, 4 or
+8 trajectories per worker. For example, with 32 initial states and eight workers,
+try four lanes and compare against the default.
+
+```python
+batch = lindblad.solve_lindblad_batch(
+    prepared, rho0_batch, (0.0, t_end),
+    solver="dopri5", parallel=True, threads=8, simd_lanes=4,
 )
 ```
 
-Pass `execution_mode="expanded_sparse"` to select that alternative for CPU solves. The eight sparse-dense D/S/U combinations remain selectable; the default is the full D+S+U combination. `cpu_kernel` is independently selectable as `"auto"`, `"original"`, `"avx2"`, `"avx2_fma"`, `"avx512"`, or `"avx512_fma"` when preparing the Rust problem.
+Each group shares a step size. Detuning scans can be grouped the same way with
+`simd_lanes="auto"`, which groups only when that should be faster. The [solver guide](README_OBE_SOLVER.md#optional-simd-across-initial-states)
+covers lane selection and [CPU kernel choices](README_OBE_SOLVER.md#packed-dsu-cpu-kernels).
+All eight D/S/U combinations and `execution_mode="expanded_sparse"` remain available.
+
+### Repeated CUDA scans
+
+For fixed-step CUDA ODE solves, use `fixed_ck54` or `fixed_tsit5` with a
+decomposed problem and a step size you have checked for convergence.
+CUDA uses `expanded_sparse` by default. To reuse device buffers and captured
+graphs across scans, open one session for the unchanged prepared problem.
+Each `rows` array below has one column per entry in `slots`.
+
+```python
+with lindblad.CudaLindbladSession(prepared) as session:
+    for rows in parameter_batches:
+        scan = lindblad.parameter_scan(
+            prepared, rho0, (0.0, t_end),
+            parameter_slots=slots, parameter_batch=rows,
+            evolution_device="cuda", solver="fixed_ck54", dt=dt,
+            cuda_session=session,
+        )
+        print(scan.metadata["cuda_workspace_hits"])
+```
+
+Use a separate session for each concurrent caller. Exiting the context releases
+the session's references to device resources. See the [CUDA guide](README_OBE_SOLVER.md#optional-batched-cuda-ode-integration)
+for installation, supported outputs and when a workspace is rebuilt.
 
 ## Dependencies
 * `numpy`
@@ -211,7 +267,10 @@ plt.show()
 
 `transitions.build_optical_field_grid` tracks the X and B levels adiabatically from zero
 field (`hamiltonian.track_levels`) and stores the frequency and dressed E1 coupling of every
-X→B component on an adaptive grid of electric fields (along z), interpolated with PCHIP:
+X→B component on an adaptive grid of electric fields (along z), interpolated with PCHIP.
+For repeated scans, `grid.components` builds interpolators only for the requested line
+and parity filter. It caches up to 16 such selections per grid. `grid.at` still returns
+every component.
 
 ```python
 import numpy as np

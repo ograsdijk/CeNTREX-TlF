@@ -21,8 +21,12 @@ def step_constant(node):
     return all(step_constant(arg) for arg in node.args)
 
 
-def component_source(g, stages):
-    """Emit the validated FP64 FMA derivative and fused Tsit5 stage updates."""
+def component_source(g, stages, single=False):
+    """Emit the validated FMA derivative and fused Tsit5 stage updates.
+
+    ``single`` evaluates the commutator products from FP32 copies of the state
+    and Hamiltonian. All other arithmetic is FP64 in both cases.
+    """
     fused = True
     rows, cols = g.rows.get(), g.cols.get()
     ptr, col = g.ptr.get(), g.col.get()
@@ -30,23 +34,25 @@ def component_source(g, stages):
     tp, tc, tr = g.tp.get(), g.tc.get(), g.tr.get()
     remap = {(int(i), int(j)): k for k, (i, j) in enumerate(zip(rows, cols, strict=False))}
 
-    def read(i, j):
+    def read(i, j, single=single):
+        state, zero = ("yc", "0.f") if single else ("y", "0.")
         q = remap.get((min(i, j), max(i, j)), -1)
         if q < 0:
-            return "0.", "0."
-        return f"y[{q}L*B+b]", f"{'-' if i > j else ''}y[P+{q}L*B+b]"
+            return zero, zero
+        return f"{state}[{q}L*B+b]", f"{'-' if i > j else ''}{state}[P+{q}L*B+b]"
 
-    def term(edge, i, j, real, imag):
-        u, v = read(i, j)
+    def term(edge, i, j, real, imag, single=single):
+        u, v = read(i, j, single)
+        real_type, h_real, h_imag = ("float", "hrc", "hic") if single else ("double", "hr", "hi")
         address = str(edge)
         return (
-            "{double u="
+            f"{{{real_type} u="
             + u
             + ",v="
             + v
-            + ";double r=hr["
+            + f";{real_type} r={h_real}["
             + address
-            + "],w=hi["
+            + f"],w={h_imag}["
             + address
             + "];"
             + f"{real}=fma(r,u,{real});{real}=fma(-w,v,{real});"
@@ -57,6 +63,8 @@ def component_source(g, stages):
 const double* hr,const double* hi,const int* groups,const long long* offsets,const double* amplitude,
 const double* diag,const double* rates,const int* tp,const int* tc,const double* tr,
 const int* rows,const int* cols,int B,int n,const double* clock,int skip"""
+    if single:
+        args += ",const float* yc,const float* hrc,const float* hic,const float* ac"
     if fused:
         args += (
             ",double* target,const double* base,"
@@ -76,21 +84,30 @@ const int* rows,const int* cols,int B,int n,const double* clock,int skip"""
     ]
     for p, (ii, jj) in enumerate(zip(rows, cols, strict=False)):
         i, j = int(ii), int(jj)
-        source.append(f"case {p}:{{double ar=0.,ai=0.,jr=0.,ji=0.;")
+        # Population products stay FP64 so that the trace cannot drift.
+        coherence = single and i != j
+        real_type, zero = ("float", "0.f") if coherence else ("double", "0.")
+        source.append(f"case {p}:{{{real_type} ar={zero},ai={zero},jr={zero},ji={zero};")
         for edge in range(int(ptr[i]), int(ptr[i + 1])):
-            source.append(term(edge, int(col[edge]), j, "ar", "ai"))
+            source.append(term(edge, int(col[edge]), j, "ar", "ai", coherence))
         for edge in range(int(ptr[j]), int(ptr[j + 1])):
-            source.append(term(edge, int(col[edge]), i, "jr", "ji"))
+            source.append(term(edge, int(col[edge]), i, "jr", "ji", coherence))
         loss = float(-0.5 * (rates[i] + rates[j]))
         source.append(
             "double scale=amplitude[b];"
             f"double u=y[{p}L*B+b],v=y[P+{p}L*B+b];"
             f"double d=diag[{i}L*B+b]-diag[{j}L*B+b],loss={loss:.17g};"
-            "r=scale*(ai+ji)+d*v+loss*u;w=scale*(jr-ar)-d*u+loss*v;"
+            + (
+                "r=scale*((double)ai+(double)ji)+d*v+loss*u;"
+                "w=scale*((double)jr-(double)ar)-d*u+loss*v;"
+                if single
+                else "r=scale*(ai+ji)+d*v+loss*u;w=scale*(jr-ar)-d*u+loss*v;"
+            )
         )
         if i == j:
             for k in range(int(tp[i]), int(tp[i + 1])):
-                pop, _ = read(int(tc[k]), int(tc[k]))
+                q = remap.get((int(tc[k]), int(tc[k])), -1)
+                pop = "0." if q < 0 else f"y[{q}L*B+b]"
                 source.append(f"r+=({float(tr[k]):.17g})*({pop});")
             source.append("w=0.;")
         source.append("break;}")

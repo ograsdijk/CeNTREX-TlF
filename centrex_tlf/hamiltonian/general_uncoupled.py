@@ -1,7 +1,7 @@
-from centrex_tlf.constants import HamiltonianConstants
+from centrex_tlf.constants import HamiltonianConstants, XConstants
 from centrex_tlf.states import UncoupledBasisState, UncoupledState
 
-from .quantum_operators import J2, J4
+from .quantum_operators import J2, J4, J6
 
 __all__ = ["Hrot", "Hrot_rigid"]
 
@@ -34,7 +34,7 @@ def Hrot_rigid(psi: UncoupledBasisState, coefficients: HamiltonianConstants) -> 
 def Hrot(psi: UncoupledBasisState, coefficients: HamiltonianConstants) -> UncoupledState:
     """Rotational Hamiltonian in uncoupled basis.
 
-    H_rot = B·J² - D·[J(J+1)]²
+    H_rot = B·J² - D·[J(J+1)]² plus H·[J(J+1)]³ for X.
 
     `D_rot` is part of the common `HamiltonianConstants` interface (both the
     X and B states carry a quartic centrifugal-distortion constant), so it is
@@ -47,4 +47,7 @@ def Hrot(psi: UncoupledBasisState, coefficients: HamiltonianConstants) -> Uncoup
     Returns:
         UncoupledState: Rotational energy contribution
     """
-    return coefficients.B_rot * J2(psi) - coefficients.D_rot * J4(psi)
+    result = coefficients.B_rot * J2(psi) - coefficients.D_rot * J4(psi)
+    if isinstance(coefficients, XConstants):
+        result += coefficients.H_rot * J6(psi)
+    return result

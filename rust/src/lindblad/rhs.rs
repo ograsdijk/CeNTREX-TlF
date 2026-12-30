@@ -34,7 +34,26 @@ pub enum ExecutionMode {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DensityReduction {
+    Auto,
+    Off,
+    On,
+}
+
+impl DensityReduction {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            _ => Err("density_reduction must be auto, on or off".into()),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct RhsOptions {
+    pub density_reduction: DensityReduction,
     pub use_split_input_rhs: bool,
 }
 
@@ -42,6 +61,7 @@ impl Default for RhsOptions {
     fn default() -> Self {
         Self {
             use_split_input_rhs: true,
+            density_reduction: DensityReduction::Off,
         }
     }
 }
@@ -2578,25 +2598,16 @@ fn rhs_packed_expanded_sparse_experimental_into_with_profile(
     Ok(())
 }
 
-/// Packed D+S+U fast path. Fused commutator/decay/packed stores are attributed
-/// to commutator_seconds; they no longer have separate decay/packing passes.
-fn rhs_packed_cpu_into_with_profile(
+pub(super) mod lanes;
+pub(super) mod reduced;
+
+#[inline]
+fn prepare_sparse_hamiltonian(
     plan: &PreparedLindbladPlan,
-    packed_state: &[f64],
     t: f64,
     workspace: &mut RhsWorkspace,
-    out: &mut [f64],
     mut profile: Option<&mut RhsProfileStats>,
 ) -> Result<(), String> {
-    if out.len() != plan.layout.packed_len() {
-        return Err("packed CPU RHS output length does not match n_states squared".into());
-    }
-    let unpack_start = profile_timer(&profile);
-    plan.layout.unpack_into(packed_state, &mut workspace.rho)?;
-    if let Some(stats) = profile.as_mut() {
-        add_elapsed(&mut stats.unpack_seconds, unpack_start);
-    }
-    let total_start = profile_timer(&profile);
     let can_skip =
         !plan.is_time_dependent && workspace.hamiltonian_valid_for == Some(HamiltonianCache::Upper);
     let parameter_start = profile_timer(&profile);
@@ -2632,6 +2643,29 @@ fn rhs_packed_cpu_into_with_profile(
     if let Some(stats) = profile.as_mut() {
         add_elapsed(&mut stats.hamiltonian_fill_seconds, hamiltonian_start);
     }
+    Ok(())
+}
+
+/// Packed D+S+U fast path. Fused commutator/decay/packed stores are attributed
+/// to commutator_seconds; they no longer have separate decay/packing passes.
+fn rhs_packed_cpu_into_with_profile(
+    plan: &PreparedLindbladPlan,
+    packed_state: &[f64],
+    t: f64,
+    workspace: &mut RhsWorkspace,
+    out: &mut [f64],
+    mut profile: Option<&mut RhsProfileStats>,
+) -> Result<(), String> {
+    if out.len() != plan.layout.packed_len() {
+        return Err("packed CPU RHS output length does not match n_states squared".into());
+    }
+    let unpack_start = profile_timer(&profile);
+    plan.layout.unpack_into(packed_state, &mut workspace.rho)?;
+    if let Some(stats) = profile.as_mut() {
+        add_elapsed(&mut stats.unpack_seconds, unpack_start);
+    }
+    let total_start = profile_timer(&profile);
+    prepare_sparse_hamiltonian(plan, t, workspace, profile.as_deref_mut())?;
     let commutator_start = profile_timer(&profile);
     crate::lindblad::cpu_kernel::packed_rhs(
         plan,

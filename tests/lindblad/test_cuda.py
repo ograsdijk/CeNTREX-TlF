@@ -152,8 +152,12 @@ def test_grid_prepacks_distinct_initial_states_before_parameter_expansion(monkey
         return original(self, matrices)
 
     def capture(prepared, packed, span, **kwargs):
-        np.testing.assert_array_equal(packed, expected)
-        assert packed.shape == (8, p.layout.packed_len)
+        assert isinstance(packed, cuda_module._GridInputs)
+        assert packed.packed.shape == (2, p.layout.packed_len)
+        assert len(packed) == 8
+        for lo in range(0, len(packed), 3):
+            hi = min(lo + 3, len(packed))
+            np.testing.assert_array_equal(packed.chunk(lo, hi), expected[lo:hi])
         np.testing.assert_array_equal(
             kwargs["parameter_batch"],
             [
@@ -1141,3 +1145,282 @@ def test_forced_specialization_rejects_multiple_components(gpu):
                 rhs="direct", hamiltonian_sharing="on", rhs_specialization="on"
             ),
         )
+
+
+@pytest.mark.parametrize("solver", ["fixed_ck54", "fixed_tsit5"])
+def test_cuda_session_replays_chunks_with_fresh_inputs(gpu, solver):
+    prepared, _, _, initial = model()
+    states = np.tile(initial, (3, 1, 1))[:5].copy()
+    rows = np.arange(5, dtype=float)[:, None] / 5
+    with lindblad.CudaLindbladSession(prepared) as session:
+        for k in range(3):
+            states[0] = initial[k % 2]
+            rows += 0.15
+            start = k * 0.1
+            kwargs = dict(
+                parameter_slots=["delta"],
+                parameter_batch=rows,
+                evolution_device="cuda",
+                solver=solver,
+                dt=0.001,
+                output="full_and_integral",
+                integral_weights=[(1, 0.5 + k)],
+                output_when="saveat",
+                saveat=[start, start + 0.011, start + 0.025],
+                cuda_options=CudaSolverOptions(batch_size=2, density_saveat=[start + 0.013]),
+                collect_stats=True,
+            )
+            span = (start, start + 0.025)
+            ref = lindblad.solve_lindblad_batch(prepared, states, span, **kwargs)
+            got = lindblad.solve_lindblad_batch(
+                prepared, states, span, cuda_session=session, **kwargs
+            )
+            np.testing.assert_array_equal(got.values, ref.values)
+            np.testing.assert_array_equal(
+                got.metadata["density_values"], ref.metadata["density_values"]
+            )
+            assert got.metadata["cuda_workspace_hits"] == (1 if k == 0 else 3)
+            assert got.metadata["cuda_workspace_builds"] == (2 if k == 0 else 0)
+            assert got.solver_stats["chunks"][1]["workspace_reused"]
+    session.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        lindblad.solve_lindblad_batch(prepared, states, span, cuda_session=session, **kwargs)
+
+
+def test_cuda_session_rebuilds_when_structure_changes(gpu):
+    p, _, _, initial = model()
+    with lindblad.CudaLindbladSession(p) as session:
+        for k, (solver, dt, reduced, varying) in enumerate(
+            [
+                ("fixed_ck54", 0.001, False, True),
+                ("fixed_ck54", 0.001, False, False),
+                ("fixed_tsit5", 0.001, False, False),
+                ("fixed_tsit5", 0.002, False, False),
+                ("fixed_tsit5", 0.002, True, False),
+                ("fixed_tsit5", 0.002, True, False),
+            ]
+        ):
+            states = initial if k == 5 else np.repeat(initial[:1], 2, axis=0)
+            kwargs = dict(
+                parameter_slots=["omega"],
+                parameter_batch=np.array([[1.0], [2.0 if varying else 1.0]]),
+                evolution_device="cuda",
+                solver=solver,
+                dt=dt,
+                output="full",
+                cuda_options=CudaSolverOptions(density_reduction=reduced),
+            )
+            ref = lindblad.solve_lindblad_batch(p, states, (0, 0.02), **kwargs)
+            got = lindblad.solve_lindblad_batch(
+                p, states, (0, 0.02), cuda_session=session, **kwargs
+            )
+            np.testing.assert_array_equal(got.values, ref.values)
+            assert got.metadata["cuda_workspace_builds"] == 1
+
+
+def test_cuda_session_component_amplitudes_and_grid(gpu):
+    a = smp.Symbol("drive", real=True)
+    h = smp.Matrix([[0, a], [a, 0.25]])
+    c = np.zeros((1, 2, 2), complex)
+    c[0, 0, 1] = 0.3
+    params = lindblad.LindbladParameters()
+    t, scale = params.time(), params.real("scale", 1.0)
+    params.bind(a, scale * (1 + 0.3 * lindblad.sine(t, angular_frequency=2.0)))
+    p = lindblad.prepare_lindblad_problem(SimpleNamespace(H_symbolic=h, C_array=c), params)
+    rho = np.diag([1.0, 0.0]).astype(complex)
+    with lindblad.CudaLindbladSession(p) as session:
+        for k in range(2):
+            kwargs = dict(
+                evolution_device="cuda",
+                solver="fixed_tsit5",
+                dt=0.001,
+                output="full",
+                scan={"scale": np.linspace(0.1, 1.0, 12) + k},
+                cuda_options=CudaSolverOptions(
+                    rhs="direct", hamiltonian_sharing="on", rhs_specialization="on"
+                ),
+            )
+            span = (0.01 * k, 0.01 * k + 0.025)
+            ref = lindblad.grid_scan(p, rho, span, **kwargs)
+            got = lindblad.grid_scan(p, rho, span, cuda_session=session, **kwargs)
+            np.testing.assert_array_equal(got.values, ref.values)
+            assert got.metadata["cuda_workspace_hits"] == k
+
+
+def test_cuda_session_guards_without_gpu():
+    p, _, _, states = model()
+    other, *_ = model()
+    with lindblad.CudaLindbladSession(p) as session:
+        with pytest.raises(ValueError, match="cuda_session"):
+            lindblad.solve_lindblad_batch(p, states, (0.0, 1.0), cuda_session=session)
+        for plan in [other, p]:
+            if plan is p:
+                p.source_decay_rates[1] += 0.1
+            with pytest.raises(ValueError, match="unchanged"):
+                lindblad.solve_lindblad_batch(
+                    plan,
+                    states,
+                    (0.0, 1.0),
+                    cuda_session=session,
+                    evolution_device="cuda",
+                    solver="fixed_ck54",
+                )
+
+
+def test_grid_inputs_straddle_chunks(gpu):
+    a = smp.Symbol("drive", real=True)
+    h = smp.Matrix([[0, a], [a, 0.25]])
+    c = np.zeros((1, 2, 2), complex)
+    c[0, 0, 1] = 0.3
+    p = lindblad.prepare_lindblad_problem(SimpleNamespace(H_symbolic=h, C_array=c), {"drive": 1.0})
+    rows = np.array([np.diag([1.0, 0.0]), np.diag([0.0, 1.0]), np.eye(2) / 2], complex)
+    axis = [0.1, 0.7, -0.2]
+    opts = dict(
+        evolution_device="cuda",
+        solver="fixed_ck54",
+        dt=0.001,
+        output="full",
+        cuda_options=CudaSolverOptions(batch_size=4),
+    )
+    got = lindblad.grid_scan(p, None, (0.0, 0.02), scan={"drive": axis}, rho0_batch=rows, **opts)
+    ref = lindblad.solve_lindblad_batch(
+        p,
+        np.tile(rows, (len(axis), 1, 1)),
+        (0.0, 0.02),
+        parameter_slots=["drive"],
+        parameter_batch=np.repeat(axis, len(rows))[:, None],
+        **opts,
+    )
+    np.testing.assert_array_equal(got.values, ref.values)
+    np.testing.assert_array_equal(got.parameter_values, ref.parameter_values)
+
+
+@pytest.mark.parametrize("solver", ["fixed_tsit5", "fixed_ck54"])
+@pytest.mark.parametrize("path", ["direct", "reduced", "component", "product", "tiled"])
+@pytest.mark.parametrize("nonseparable", [False, True])
+def test_single_precision_couplings_generic_paths(gpu, solver, path, nonseparable):
+    """FP32 commutators stay close to FP64 and conserve the trace to FP64 accuracy."""
+    p, rho, pars, slots = sharing_model(nonseparable)
+
+    def solve(precision):
+        return lindblad.parameter_scan(
+            p,
+            rho,
+            (0.0, 0.403),
+            parameter_slots=slots,
+            parameter_batch=pars,
+            evolution_device="cuda",
+            solver=solver,
+            dt=0.001,
+            output="full_and_integral",
+            integral_weights=[(1, 0.2)],
+            collect_stats=True,
+            cuda_options=CudaSolverOptions(
+                coupling_precision=precision,
+                rhs="tiled" if path in {"product", "tiled"} else "direct",
+                tile_size=0 if path == "product" else 32,
+                density_reduction=path == "reduced",
+                hamiltonian_sharing="on" if path == "component" else "off",
+            ),
+        )
+
+    double, single = solve("double"), solve("single")
+    assert not np.array_equal(single.values, double.values)
+    np.testing.assert_allclose(single.values, double.values, rtol=0, atol=5e-7)
+    states = p.layout.unpack_batch(single.values[:, :-1])
+    np.testing.assert_allclose(np.trace(states, axis1=-2, axis2=-1), 1.0, atol=1e-12)
+    chunk = single.solver_stats["chunks"][0]
+    assert chunk["coupling_precision"] == "single"
+    if path == "component":
+        assert chunk["shared_hamiltonian_components"] == (1 if nonseparable else 2)
+        assert (chunk["per_trajectory_hamiltonian_edges"] > 0) == nonseparable
+
+
+@pytest.mark.parametrize("specialization", ["off", "on"])
+def test_single_precision_specialized_kernel_and_session(gpu, specialization):
+    a = smp.Symbol("drive")
+    h = smp.Matrix([[0, a * (1 + 0.3j), 0], [a * (1 - 0.3j), 0.4, 0], [0, 0, 0.2]])
+    c = np.zeros((2, 3, 3), complex)
+    c[0, 0, 1], c[1, 2, 1] = np.sqrt(0.3), np.sqrt(0.2)
+    params = lindblad.LindbladParameters()
+    t, scale = params.time(), params.real("scale", 1.0)
+    params.bind(a, scale * (1 + 0.3 * lindblad.sine(t, angular_frequency=2.0)))
+    p = lindblad.prepare_lindblad_problem(SimpleNamespace(H_symbolic=h, C_array=c), params)
+    v = np.array([1, 0.2j, 0.3], complex)
+    rho = np.outer(v, v.conj()) / np.vdot(v, v).real
+
+    def solve(precision, offset, session=None):
+        return lindblad.grid_scan(
+            p,
+            rho,
+            (0.01 * offset, 0.01 * offset + 0.403),
+            scan={"scale": np.linspace(0.1, 1.0, 12) + offset},
+            evolution_device="cuda",
+            solver="fixed_tsit5",
+            dt=0.001,
+            output="full",
+            collect_stats=True,
+            cuda_session=session,
+            cuda_options=CudaSolverOptions(
+                rhs="direct",
+                density_reduction=True,
+                hamiltonian_sharing="on",
+                rhs_specialization=specialization,
+                coupling_precision=precision,
+            ),
+        )
+
+    with lindblad.CudaLindbladSession(p) as session:
+        for k in range(2):  # the second solve replays graphs with new amplitudes
+            fresh, reused = solve("single", k), solve("single", k, session)
+            np.testing.assert_array_equal(reused.values, fresh.values)
+            assert reused.metadata["cuda_workspace_hits"] == k
+            double = solve("double", k)
+            assert not np.array_equal(fresh.values, double.values)
+            np.testing.assert_allclose(fresh.values, double.values, rtol=0, atol=5e-7)
+            states = p.layout.unpack_batch(fresh.values)
+            np.testing.assert_allclose(np.trace(states, axis1=-2, axis2=-1), 1.0, atol=1e-12)
+        kernel = fresh.solver_stats["chunks"][0]["rhs_specialization"]["kernel"]
+        assert kernel == ("specialized_fma" if specialization == "on" else "generic")
+        # Changing the precision must rebuild the workspace.
+        assert solve("double", 1, session).metadata["cuda_workspace_builds"] == 1
+
+
+@pytest.mark.parametrize("value", ["half", True, None])
+def test_coupling_precision_validation(value):
+    with pytest.raises(ValueError, match="coupling_precision"):
+        CudaSolverOptions(coupling_precision=value)
+
+
+@pytest.mark.parametrize("residue,valid", [(1e-4, True), (1.0, False)])
+def test_diagonal_reality_check_is_relative(gpu, residue, valid):
+    """Rounding of ~1e12 rad/s energies passes; a real non-Hermitian term does not."""
+    a = smp.Symbol("a", real=True)
+    energy = 6e11
+    h = smp.Matrix([[energy + residue * smp.I, a], [a, energy]])
+    c = np.zeros((1, 2, 2), complex)
+    c[0, 0, 1] = 0.3
+    params = lindblad.LindbladParameters()
+    params.real("a", 1.0)
+    p = lindblad.prepare_lindblad_problem(
+        SimpleNamespace(H_symbolic=h, C_array=c),
+        params,
+        backend="rust",
+        hamiltonian_representation="decomposed",
+    )
+
+    def solve():
+        return lindblad.solve_lindblad_batch(
+            p,
+            np.diag([1.0, 0.0]).astype(complex)[None],
+            (0.0, 0.01),
+            evolution_device="cuda",
+            solver="fixed_tsit5",
+            dt=0.001,
+        )
+
+    if valid:
+        assert np.isfinite(solve().values).all()
+    else:
+        with pytest.raises(RuntimeError, match="diagonal is not real"):
+            solve()

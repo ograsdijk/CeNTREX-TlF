@@ -11,11 +11,12 @@ pub enum LindbladStopEvent {
 }
 
 pub struct LindbladRhs<'a> {
-    plan: &'a PreparedLindbladPlan,
-    mode: ExecutionMode,
-    rhs_options: RhsOptions,
-    workspace: RhsWorkspace,
-    stop_event: Option<LindbladStopEvent>,
+    pub(super) plan: &'a PreparedLindbladPlan,
+    pub(super) mode: ExecutionMode,
+    pub(super) rhs_options: RhsOptions,
+    pub(super) workspace: RhsWorkspace,
+    pub(super) stop_event: Option<LindbladStopEvent>,
+    pub(super) blocks: std::sync::OnceLock<Option<super::rhs::reduced::Blocks>>,
 }
 
 impl<'a> LindbladRhs<'a> {
@@ -26,6 +27,7 @@ impl<'a> LindbladRhs<'a> {
             rhs_options: RhsOptions::default(),
             workspace: RhsWorkspace::new(plan),
             stop_event: None,
+            blocks: Default::default(),
         }
     }
 
@@ -40,6 +42,7 @@ impl<'a> LindbladRhs<'a> {
             rhs_options,
             workspace: RhsWorkspace::new(plan),
             stop_event: None,
+            blocks: Default::default(),
         }
     }
 

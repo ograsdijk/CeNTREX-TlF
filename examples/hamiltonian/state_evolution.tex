@@ -1,0 +1,364 @@
+% This file is a bare tikzpicture, meant to be \input inside a figure environment.
+% The caption below belongs in that enclosing environment, not here; it is kept
+% alongside the drawing so the two stay in step. Supporting calculation and the
+% justification for each clause are in j2_mf0_crossing_report.md.
+%
+% \caption{Mapping of the $J=2$ manifold as the electric field magnitude is reduced
+% from $|E|\approx 30~\rm kV/cm$ to zero. The high-field states (left) are labeled by
+% $m_J$ and by their nuclear-spin components $m_{I_1},m_{I_2}$ as, for example,
+% $\uparrow,\uparrow\downarrow$. The first arrow denotes the sign of $m_J$, while the
+% latter two arrows denote $m_{I_i}=\pm 1/2$, respectively. For $m_J=0$, the first
+% arrow is omitted. The zero-field states (right) are labeled in the coupled basis
+% $\ket{F_1,F,m_F}$; $m_F$, referred to the electric-field axis, is conserved
+% throughout the mapping. Colors indicate the correlations: green and red denote
+% states with $|m_J|=1$ and $|m_J|=2$, respectively, while blue and orange denote the
+% $m_J=0$ states with total nuclear spin $I_t=1$ and $I_t=0$, respectively. The
+% mapping is adiabatic with respect to the rotational and hyperfine structure, with
+% one exception: the two $m_F=0$ branches cross at $|E|\approx0.35~\rm kV/cm$, where
+% they are protected from mixing by reflection symmetry about the electric-field
+% axis, and a beam traverses this crossing diabatically. Vertical positions indicate
+% the relative energy spacing; separations are not to scale.}
+
+% ---- colors ----
+\definecolor{darkgray176}{RGB}{176,176,176}
+\definecolor{darkorange25512714}{RGB}{255,127,14}
+\definecolor{lightgray204}{RGB}{204,204,204}
+\definecolor{steelblue31119180}{RGB}{31,119,180}
+\definecolor{forestgreen4416044}{RGB}{44,160,44}
+\definecolor{red2143940}{RGB}{214,39,40}
+
+% ---- numeric params ----
+\def\connwidth{1}      % connectors/arrows
+\def\levelwidth{1.4}   % level line width in pt
+
+% --- Left block geometry knobs (cm) ---
+\def\levelxspacing{1.1}
+\def\levellen{0.7}
+\def\pairdy{0.37}     % gap within a pair (top vs bottom)
+\def\rowsepY{1.30}    % gap between pairs
+\def\skewdy{0.10}     % raise right two lines when N=4
+
+% label offsets
+\def\labelxoffset{0.45}
+\def\labelxshift{5.5*\levellen}
+\def\labelyshift{1.0}
+\def\labelraise{0.10}
+\def\labelscale{0.85} % you were using ~0.85
+
+% pts helper from original (kept)
+\pgfmathsetmacro{\levelyspacingpt}{0.35*72/2.54}
+
+% --- compact math spacing (asymmetric comma + tight +/-) ---
+\def\commalhs{-5mu}   % before comma (neg = tighter)
+\def\commarhs{1mu}    % after  comma (pos = more room)
+\def\opkern{-4mu}     % around +/-
+
+% --- arrow tokens & label macros ---
+\newcommand{\uup}{\uparrow\uparrow}
+\newcommand{\ddn}{\downarrow\downarrow}
+\newcommand{\upd}{\uparrow\downarrow}
+\newcommand{\dup}{\downarrow\uparrow}
+\newcommand{\spinpair}[2]{#1\mkern0mu\mathpunct{,}\mkern-3mu#2}
+\newcommand{\spinsum}[4]{\spinpair{#1}{#2}\mkern\opkern+\mkern\opkern\spinpair{#3}{#4}}
+\newcommand{\spindiff}[4]{\spinpair{#1}{#2}\mkern\opkern-\mkern\opkern\spinpair{#3}{#4}}
+
+% ---- TikZ styles ----
+\tikzset{
+  level/.style   = {line width=\levelwidth pt, line cap=round},
+  connect/.style = {line width=\connwidth},
+  arrowA/.style  = {steelblue31119180, -{Stealth[scale=0.8]}, line width=\connwidth,
+                    shorten >=1pt, shorten <=1pt},
+  arrowB/.style  = {darkorange25512714, -{Stealth[scale=0.8]}, line width=\connwidth,
+                    shorten >=1pt, shorten <=1pt},
+  lab/.style     = {inner sep=0pt, outer sep=0pt}, % keep your original label sizing (use \tiny per-node)
+}
+
+\begin{tikzpicture}[every node/.append style={inner sep=0pt, outer sep=0pt}]
+
+  % ------ canonical Y-positions for LEFT block ------
+  \pgfmathsetmacro{\RowOneTopY}{ 0           + 0.5*\pairdy}
+  \pgfmathsetmacro{\RowOneBotY}{ 0           - 0.5*\pairdy}
+  \pgfmathsetmacro{\RowTwoTopY}{ \rowsepY    + 0.5*\pairdy}
+  \pgfmathsetmacro{\RowTwoBotY}{ \rowsepY    - 0.5*\pairdy}
+  \pgfmathsetmacro{\RowThrTopY}{ 2*\rowsepY  + 0.5*\pairdy}
+  \pgfmathsetmacro{\RowThrBotY}{ 2*\rowsepY  - 0.5*\pairdy}
+  
+  % center to place the three rows
+  \coordinate (stackCenter) at (6.3,2.0);
+
+  % ---- helpers ----
+  % N lines, centered in x, at y
+  \newcommand{\drawGroupCentered}[3]{% #1=center, #2=N, #3=y (cm)
+    \pgfmathtruncatemacro{\N}{#2}
+    \ifnum\N>0
+      \pgfmathtruncatemacro{\NmOne}{\N-1}
+      \foreach \k in {0,...,\NmOne}{
+        \pgfmathsetmacro{\dx}{(\k - 0.5*\NmOne)*\levelxspacing}
+        \draw[level] ($#1 + (\dx, #3)$) -- ++(\levellen,0);
+      }
+    \fi
+  }
+
+  % N lines; if N=4, raise the right two by dy
+  \newcommand{\drawGroupSkewed}[4]{% #1=center, #2=N, #3=y, #4=dy
+    \pgfmathtruncatemacro{\N}{#2}\pgfmathtruncatemacro{\NmOne}{\N-1}
+    \foreach \k in {0,...,\NmOne}{
+      \pgfmathsetmacro{\dx}{(\k - 0.5*\NmOne)*\levelxspacing}
+      \pgfmathsetmacro{\yoff}{(\N==4 && \k>=2) ? #4 : 0}
+      \draw[level] ($#1 + (\dx, #3+\yoff)$) -- ++(\levellen,0);
+    }
+  }
+
+  % labels above each line; if N=4, raise right two by dy
+  \newcommand{\placeGroupLabelsSkewed}[6]{% #1=center, #2=N, #3=y, #4=raise, #5=dy, #6={labels}
+    \pgfmathtruncatemacro{\N}{#2}\pgfmathtruncatemacro{\NmOne}{\N-1}
+    \foreach \txt [count=\k from 0] in {#6}{
+      \pgfmathsetmacro{\dx}{(\k - 0.5*\NmOne)*\levelxspacing}
+      \pgfmathsetmacro{\yoff}{(\N==4 && \k>=2) ? #5 : 0}
+      \node[lab, anchor=south, scale=\labelscale]
+        at ($#1 + (\dx + 0.5*\levellen, #3 + \yoff + #4)$) {\txt};
+    }
+  }
+
+  % simple labels (no skew adjustment)
+  \newcommand{\placeGroupLabels}[5]{% #1=center, #2=N, #3=y, #4=raise, #5={labels}
+    \pgfmathtruncatemacro{\N}{#2}\pgfmathtruncatemacro{\NmOne}{\N-1}
+    \foreach \txt [count=\k from 0] in {#5}{
+      \pgfmathsetmacro{\dx}{(\k - 0.5*\NmOne)*\levelxspacing}
+      \node[lab, anchor=south, scale=\labelscale]
+        at ($#1 + (\dx + 0.5*\levellen, #3 + #4)$) {\txt};
+    }
+  }
+
+
+  % mJ label column (left)
+  \pgfmathsetmacro{\WidthFour}{\levellen + 3*\levelxspacing}
+  \pgfmathsetmacro{\WidthThree}{\levellen + 2*\levelxspacing}
+  \pgfmathsetmacro{\WidthOne}{\levellen}
+  \pgfmathsetmacro{\WidthLeftMax}{max(\WidthFour, max(\WidthThree,\WidthOne))}  
+  \coordinate (LeftEdge) at ($(stackCenter)+(-0.5*\WidthLeftMax,0)$);
+
+    % scaling to make it fit in a column width (0.88) relative to the left edge
+  \begin{scope}[scale around={0.88:(LeftEdge)}, every node/.append style={transform shape}]
+
+  % ------ LEFT block: three rows (4,4), (4,4), (3,1) ------
+  % Row 1 (4,4) with skew
+  \drawGroupSkewed{(stackCenter)}{4}{\RowOneTopY}{\skewdy}
+  \drawGroupSkewed{(stackCenter)}{4}{\RowOneBotY}{\skewdy}
+  % Row 2 (4,4) with skew
+  \drawGroupSkewed{(stackCenter)}{4}{\RowTwoTopY}{\skewdy}
+  \drawGroupSkewed{(stackCenter)}{4}{\RowTwoBotY}{\skewdy}
+  % Row 3 (1 above, 3 below)
+  \drawGroupCentered{(stackCenter)}{1}{\RowThrTopY}
+  \drawGroupCentered{(stackCenter)}{3}{\RowThrBotY}
+    
+  \def\pairlabelpad{0.45}
+  \coordinate (mJLabelX) at ($(stackCenter) + (-0.45*\WidthLeftMax - \pairlabelpad, 0)$);
+  \node (mJhdr) [lab, anchor=center] at ($(mJLabelX) + (0, 2*\rowsepY + \labelyshift)$) {$m_J$};
+  \node[lab, anchor=center] at ($(mJLabelX) + (0, 0)$)              {$\pm 2$};
+  \node[lab, anchor=center] at ($(mJLabelX) + (0, \rowsepY)$)       {$\pm 1$};
+  \node[lab, anchor=center] at ($(mJLabelX) + (0, 2*\rowsepY)$)     {$0$};
+
+  % ------- STATE LABELS (left) -------
+  % Row 1 (4,4)
+  \placeGroupLabelsSkewed{(stackCenter)}{4}{\RowOneBotY}{\labelraise}{\skewdy}{%
+    {\tiny $\spinpair{\downarrow}{\uup}$},
+    {\tiny $\spinpair{\uparrow}{\ddn}$},
+    {\tiny $\spinpair{\uparrow}{\dup}$},
+    {\tiny $\spinpair{\downarrow}{\upd}$}}
+  \placeGroupLabelsSkewed{(stackCenter)}{4}{\RowOneTopY}{\labelraise}{\skewdy}{%
+    {\tiny $\spinpair{\downarrow}{\dup}$},
+    {\tiny $\spinpair{\uparrow}{\upd}$},
+    {\tiny $\spinpair{\uparrow}{\uup}$},
+    {\tiny $\spinpair{\downarrow}{\ddn}$}}
+
+  % Row 2 (4,4)
+  \placeGroupLabelsSkewed{(stackCenter)}{4}{\RowTwoBotY}{\labelraise}{\skewdy}{%
+    {\tiny $\spindiff{\downarrow}{\uup}{\uparrow}{\ddn}$},
+    {\tiny $\spinsum{\downarrow}{\uup}{\uparrow}{\ddn}$},
+    {\tiny $\spinpair{\uparrow}{\dup}$},
+    {\tiny $\spinpair{\downarrow}{\upd}$}}
+  \placeGroupLabelsSkewed{(stackCenter)}{4}{\RowTwoTopY}{\labelraise}{\skewdy}{%
+    {\tiny $\spinpair{\downarrow}{\dup}$},
+    {\tiny $\spinpair{\uparrow}{\upd}$},
+    {\tiny $\spinpair{\uparrow}{\uup}$},
+    {\tiny $\spinpair{\downarrow}{\ddn}$}}
+
+  % Row 3 (1 above, 3 below)
+  \placeGroupLabels{(stackCenter)}{3}{\RowThrBotY}{\labelraise}{%
+    {\tiny $\uup$}, {\tiny $\ddn$}, {\tiny $\downarrow\uparrow + \uparrow\downarrow$}}
+  \placeGroupLabels{(stackCenter)}{1}{\RowThrTopY}{\labelraise}{%
+    {\tiny $\uparrow\downarrow - \downarrow\uparrow$}}
+
+  % -------- left caption (centered over bar midpoints) --------
+  \pgfmathsetmacro{\CaptionY}{2*\rowsepY + 0.6*\pairdy + \labelyshift}
+  \node (CapL) [lab, anchor=center] at ($(stackCenter) + (0.5*\levellen, \CaptionY)$)
+    {$\left|E\right| \approx 30\,\mathrm{kV/cm}$};
+
+  % ===================== RIGHT SIDE in a scope (localized spacing) =====================
+  \begin{scope}
+    % right-side spacings
+    \def\levelxspacing{0.5}
+    \def\levellen{0.35}
+
+    % widths and placement relative to left
+    \pgfmathsetmacro{\WidthRightMax}{\levellen + 6*\levelxspacing}
+    \def\sidegap{0.55}   % gap left-block right edge → dashed line
+    \def\blockgap{0.10}  % gap dashed line → right block center
+    \coordinate (divX) at ($(stackCenter) + (0.5*\WidthLeftMax + \sidegap, 0)$);
+    \coordinate (rightCenter) at ($(divX) + (0.5*\WidthRightMax + \blockgap, 0.5*\rowsepY)$);
+
+    % dashed divider
+    \pgfmathsetmacro{\yBottom}{-0.5*\pairdy - 0.3}
+    \pgfmathsetmacro{\yTop}{2*\rowsepY + 0.5*\pairdy + 0.3}
+    \draw[dashed, gray, line width=\connwidth] ($(divX) + (0,\yBottom)$) -- ($(divX) + (0,\yTop)$);
+
+    % right pairs: (5,3) at base 0; (7,5) at base \rowsepY
+    \drawGroupCentered{(rightCenter)}{5}{ 0 + 0.5*\pairdy}
+    \drawGroupCentered{(rightCenter)}{3}{ 0 - 0.5*\pairdy}
+    \drawGroupCentered{(rightCenter)}{7}{ \rowsepY + 0.5*\pairdy}
+    \drawGroupCentered{(rightCenter)}{5}{ \rowsepY - 0.5*\pairdy}
+
+    % right caption (same absolute height as left; rightCenter is lifted by 0.5*\rowsepY)
+    \node[lab, anchor=center] at ($(rightCenter) + (0.5*\levellen, \CaptionY - 0.5*\rowsepY)$)
+      {$\left|E\right| = 0$};
+
+    % F (then F1) labels to the right
+    \def\ZFpadX{0.45}
+    \def\ZFcolsep{0.45}
+    \def\ZFheady{\labelyshift}
+    \coordinate (RightLabelBase) at ($(rightCenter) + (0.5*\WidthRightMax + \ZFpadX, 0)$);
+    % column headers above the top right-hand pair
+    \node (Fcol)  [lab, anchor=north west] at ($(RightLabelBase) + (0, \rowsepY + \ZFheady)$) {$F$};
+    \node (F1col) [lab, anchor=north west] at ($(RightLabelBase) + (\ZFcolsep, \rowsepY + \ZFheady)$) {$F_1$};
+    % row 1 (5,3): F1=3/2, F=2 (top), F=1 (bottom)
+    \node[lab, anchor=west] at ($(RightLabelBase) + (0,  0 + 0.5*\pairdy)$) {$2$};
+    \node[lab, anchor=west] at ($(RightLabelBase) + (0,  0 - 0.5*\pairdy)$) {$1$};
+    \node[lab, anchor=west] at ($(RightLabelBase) + (\ZFcolsep, 0)$)         {$\frac{3}{2}$};
+    % row 2 (7,5): F1=5/2, F=3 (top), F=2 (bottom)
+    \node[lab, anchor=west] at ($(RightLabelBase) + (0,  \rowsepY + 0.5*\pairdy)$) {$3$};
+    \node[lab, anchor=west] at ($(RightLabelBase) + (0,  \rowsepY - 0.5*\pairdy)$) {$2$};
+    \node[lab, anchor=west] at ($(RightLabelBase) + (\ZFcolsep, \rowsepY)$)        {$\frac{5}{2}$};
+
+    % --- m_F numeric labels under the lowest right-hand group ---
+    \def\mFlabelsep{0.6} % vertical drop below the F=1 (bottom) lines; tweak as needed
+    \pgfmathsetmacro{\yMF}{-0.5*\pairdy - \mFlabelsep}
+    
+    % numbers -3..+3 (unchanged)
+    \foreach \mf in {-3,-2,-1,0,1,2,3}{
+      \pgfmathsetmacro{\xmid}{\mf*\levelxspacing + 0.5*\levellen}
+      \node[lab, anchor=north] at ($(rightCenter) + (\xmid, \yMF)$) {\mf};
+    }
+
+    % --- m_F legend: midpoint between F and F1, aligned to number-row y ---
+    \path let \p1=(Fcol), \p2=(F1col) in coordinate (FFmid) at ($(\p1)!.5!(\p2)$);
+    \coordinate (MFy) at ($(rightCenter)+(0,\yMF)$);
+    \node[lab, anchor=north] at (FFmid |- MFy) {$m_F$};
+
+    % ----------------- recolors (RIGHT) -----------------
+    % Colors carry the same meaning as on the left: they mark which high-field state
+    % each zero-field level correlates with. Steel blue and dark orange are the two
+    % mJ=0 branches (nuclear triplet and singlet); forest green is |mJ|=1 and red is
+    % |mJ|=2. The blue and orange levels below are the pair that cross at 0.35 kV/cm.
+    %
+    % steel blue center three of F=3 (top group of upper pair): mF=-1,0,1
+    \foreach \mf in {-1,0,1}{
+      \pgfmathsetmacro{\dx}{\mf*\levelxspacing}
+      \draw[level, draw=steelblue31119180]
+        ($(rightCenter) + (\dx,\rowsepY + 0.5*\pairdy)$) -- ++(\levellen,0);
+    }
+    % dark orange: middle of F=2, F1=5/2 (bottom group of upper pair)
+    \draw[level, draw=darkorange25512714, line width=1.4pt]
+      ($(rightCenter) + (0, \rowsepY - 0.5*\pairdy)$) -- ++(\levellen,0);
+
+    % forest green: zero-field levels correlating with |mJ|=1
+    \draw[level, draw=forestgreen4416044, line width=1.4pt]
+      ($(rightCenter) + (0,  0.5*\pairdy)$) -- ++(\levellen,0);   % F1=3/2,F=2,mF=0
+    \draw[level, draw=forestgreen4416044, line width=1.4pt]
+      ($(rightCenter) + (0, -0.5*\pairdy)$) -- ++(\levellen,0);   % F1=3/2,F=1,mF=0
+    \foreach \mf in {-1,1}{ % F1=3/2,F=2,mF=±1
+      \pgfmathsetmacro{\dx}{\mf*\levelxspacing}
+      \draw[level, draw=forestgreen4416044, line width=1.4pt]
+        ($(rightCenter) + (\dx, 0.5*\pairdy)$) -- ++(\levellen,0);
+    }
+    \foreach \mf in {-1,1}{ % F1=5/2,F=2,mF=±1
+      \pgfmathsetmacro{\dx}{\mf*\levelxspacing}
+      \draw[level, draw=forestgreen4416044, line width=1.4pt]
+        ($(rightCenter) + (\dx, \rowsepY - 0.5*\pairdy)$) -- ++(\levellen,0);
+    }
+    \foreach \mf in {-2,2}{ % F1=5/2,F=3,mF=±2
+      \pgfmathsetmacro{\dx}{\mf*\levelxspacing}
+      \draw[level, draw=forestgreen4416044, line width=1.4pt]
+        ($(rightCenter) + (\dx, \rowsepY + 0.5*\pairdy)$) -- ++(\levellen,0);
+    }
+
+    % red2143940: zero-field levels correlating with |mJ|=2
+    \foreach \mf in {-1,1}{ % F1=3/2,F=1,mF=±1
+      \pgfmathsetmacro{\dx}{\mf*\levelxspacing}
+      \draw[level, draw=red2143940, line width=1.4pt]
+        ($(rightCenter) + (\dx, -0.5*\pairdy)$) -- ++(\levellen,0);
+    }
+    \foreach \mf in {-2,2}{ % F1=3/2,F=2,mF=±2
+      \pgfmathsetmacro{\dx}{\mf*\levelxspacing}
+      \draw[level, draw=red2143940, line width=1.4pt]
+        ($(rightCenter) + (\dx,  0.5*\pairdy)$) -- ++(\levellen,0);
+    }
+    \foreach \mf in {-2,2}{ % F1=5/2,F=2,mF=±2
+      \pgfmathsetmacro{\dx}{\mf*\levelxspacing}
+      \draw[level, draw=red2143940, line width=1.4pt]
+        ($(rightCenter) + (\dx, \rowsepY - 0.5*\pairdy)$) -- ++(\levellen,0);
+    }
+    \foreach \mf in {-3,3}{ % F1=5/2,F=3,mF=±3
+      \pgfmathsetmacro{\dx}{\mf*\levelxspacing}
+      \draw[level, draw=red2143940, line width=1.4pt]
+        ($(rightCenter) + (\dx, \rowsepY + 0.5*\pairdy)$) -- ++(\levellen,0);
+    }
+  \end{scope}
+  % =================== end right-side scope ===================
+
+  % ----------------- recolors (LEFT) -----------------
+  % Steel blue: mJ=0 states |↑↑> and |↓↓>
+  % These are k=0 and k=1 in the three-state lower group.
+  \foreach \k in {0,1}{
+    \pgfmathsetmacro{\dx}{(\k - 1)*\levelxspacing}
+    \draw[level, draw=steelblue31119180, line width=1.4pt]
+      ($(stackCenter) + (\dx,\RowThrBotY)$)
+      -- ++(\levellen,0);
+  }
+
+  % Steel blue: mJ=0 symmetric state, the third member of the nuclear triplet.
+  % |↓↑> + |↑↓> is k=2, the rightmost line of the lower group.
+  \pgfmathsetmacro{\dxSymmetric}{(2 - 1)*\levelxspacing}
+  \draw[level, draw=steelblue31119180, line width=1.4pt]
+    ($(stackCenter) + (\dxSymmetric,\RowThrBotY)$)
+    -- ++(\levellen,0);
+
+  % Dark orange: mJ=0 antisymmetric state, the nuclear singlet.
+  % |↑↓> - |↓↑> is the single upper line.
+  \draw[level, draw=darkorange25512714, line width=1.4pt]
+    ($(stackCenter) + (0,\RowThrTopY)$)
+    -- ++(\levellen,0);
+
+  % forest green: entire mJ=±1 row (Row 2 (4,4)), both groups with skew
+  \foreach \groupY in {\RowTwoTopY,\RowTwoBotY}{
+    \foreach \k in {0,...,3}{
+      \pgfmathsetmacro{\dx}{(\k - 1.5)*\levelxspacing}
+      \pgfmathsetmacro{\yoff}{(\k>=2 ? \skewdy : 0)}
+      \draw[level, draw=forestgreen4416044, line width=1.4pt]
+        ($(stackCenter) + (\dx, \groupY + \yoff)$) -- ++(\levellen,0);
+    }
+  }
+
+  % red2143940: ALL |mJ|=2 lines in Row 1 (4,4), both groups, with skew
+    \foreach \groupY in {\RowOneTopY,\RowOneBotY}{
+      \foreach \k in {0,...,3}{
+        \pgfmathsetmacro{\dx}{(\k - 1.5)*\levelxspacing}
+        \pgfmathsetmacro{\yoff}{(\k>=2 ? \skewdy : 0)}
+        \draw[level, draw=red2143940, line width=1.6pt]
+          ($(stackCenter) + (\dx, \groupY + \yoff)$) -- ++(\levellen,0);
+      }
+    }
+
+    \end{scope}
+
+\end{tikzpicture}

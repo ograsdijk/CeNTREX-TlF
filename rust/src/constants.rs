@@ -14,18 +14,18 @@ pub const BOHR_RADIUS: f64 = 5.29177210544e-11; // m; scipy.constants.value("Boh
 // Python's `ED_XtB = 0.315 * cst.e * a0` so the two are bit-identical in f64.
 pub const ED_XTB: f64 = 0.315 * ELEMENTARY_CHARGE * BOHR_RADIUS; // C·m
 
-// X-state Dunham coefficients Y_kl for 205Tl19F, mirroring the NIST values
-// used in Python (centrex_tlf/constants/constants.py). Source: NIST Diatomic
-// Spectral Database, TlF table.
-pub const Y01_X: f64 = 6689.8736e6; // Hz
-pub const Y11_X: f64 = -45.0843e6; // Hz
-pub const Y21_X: f64 = 0.0942e6; // Hz
-pub const Y02_X: f64 = -5.84e3; // Hz
-
-// v=0 rotational constants derived from the Dunham coefficients above. Do
-// not hard-code a different B0/D0 value independently of Y01_X/Y11_X/...
-pub const B0_X: f64 = Y01_X + Y11_X / 2.0 + Y21_X / 4.0; // Hz
-pub const D0_X: f64 = -Y02_X; // Hz
+// Hoeft & Nair (1987), Table 2. Native defaults are 205TlF.
+// For 203TlF the Python caller supplies all three isotope-specific constants.
+pub const Y01_X: f64 = 6689.87303e6;
+pub const Y11_X: f64 = -45.08265e6;
+pub const Y21_X: f64 = 93.259e3;
+pub const Y31_X: f64 = 0.176e3;
+pub const Y02_X: f64 = -5.85976e3;
+pub const Y12_X: f64 = 0.663;
+pub const Y03_X: f64 = -2.05386e-3;
+pub const B0_X: f64 = Y01_X + Y11_X / 2.0 + Y21_X / 4.0 + Y31_X / 8.0;
+pub const D0_X: f64 = -Y02_X - Y12_X / 2.0;
+pub const H0_X: f64 = Y03_X;
 
 // X-state v=0 permanent electric dipole moment mu_0 = 4.2282(8) D, mirroring
 // the NIST value used in Python (see MU_X_V0_D in constants.py). Only v=0 is
@@ -44,6 +44,8 @@ pub struct XConstants {
     pub b_rot: f64,
     /// v=0 quartic centrifugal-distortion constant (Hz)
     pub d_rot: f64,
+    /// Signed sextic centrifugal distortion (Hz)
+    pub h_rot: f64,
     /// Tl nuclear spin-rotation constant (Hz); NIST C_Tl = 126.03(12) kHz
     pub c1: f64,
     /// F nuclear spin-rotation constant (Hz); NIST C_F = 17.89(15) kHz
@@ -74,6 +76,7 @@ impl Default for XConstants {
         XConstants {
             b_rot: B0_X,
             d_rot: D0_X,
+            h_rot: H0_X,
             c1: 126030.0,
             c2: 17890.0,
             c3: 700.0,
@@ -94,10 +97,9 @@ pub struct BConstants {
     pub b_rot: f64,
     /// Centrifugal distortion constant (Hz)
     pub d_rot: f64,
-    /// Sextic constant multiplying +[J(J+1)]^3 (Hz). Retains the negative
-    /// 2017 fitted value; the 2020 table prints the opposite sign despite
-    /// citing that fit. This source discrepancy remains unresolved; see
-    /// Python BConstants.H_const documentation.
+    /// Sextic constant multiplying +[J(J+1)]^3 (Hz). Negative, as fitted by
+    /// Norrgard et al. (2017); the unsigned value in the Meijer & Sartakov
+    /// (2020) table is a dropped sign. See Python BConstants.H_const.
     pub h_const: f64,
     /// Tl hyperfine constant (Hz)
     pub h1_tl: f64,

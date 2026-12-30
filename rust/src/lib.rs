@@ -119,6 +119,7 @@ fn parse_x_constants(constants: &Bound<'_, PyAny>) -> PyResult<XConstants> {
     Ok(XConstants {
         b_rot: constants.getattr("B_rot")?.extract()?,
         d_rot: constants.getattr("D_rot")?.extract()?,
+        h_rot: constants.getattr("H_rot")?.extract()?,
         c1: constants.getattr("c1")?.extract()?,
         c2: constants.getattr("c2")?.extract()?,
         c3: constants.getattr("c3")?.extract()?,
@@ -398,6 +399,7 @@ fn generate_coupling_matrix_py<'py>(
 
 #[pymodule]
 fn centrex_tlf_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("shared_batch_input", true)?;
     m.add_function(wrap_pyfunction!(generate_uncoupled_hamiltonian_X_py, m)?)?;
     m.add_function(wrap_pyfunction!(generate_coupled_hamiltonian_B_py, m)?)?;
     m.add_function(wrap_pyfunction!(

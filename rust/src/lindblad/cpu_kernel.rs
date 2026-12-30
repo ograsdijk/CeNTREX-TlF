@@ -67,6 +67,9 @@ impl CpuKernel {
     pub fn is_original(self) -> bool {
         self.kind == KernelKind::Original
     }
+    pub(super) fn is_avx2_fma(self) -> bool {
+        self.kind == KernelKind::Avx2Fma
+    }
     pub fn as_str(self) -> &'static str {
         match self.kind {
             KernelKind::Original => "original",
@@ -109,6 +112,77 @@ fn row_update(kernel: CpuKernel, h: Complex64, rho: &[Complex64], re: &mut [f64]
     scalar_row(h, rho, re, im);
 }
 
+// Only the row width is specialized. All plans still supply their own
+// sparsity pattern and runtime coefficients. Zero denotes dynamic width.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn product_avx2_fma<const WIDTH: usize>(
+    plan: &PreparedLindbladPlan,
+    h_sparse: &[Complex64],
+    rho: &[Complex64],
+    scratch_re: &mut [f64],
+    scratch_im: &mut [f64],
+) {
+    let n = if WIDTH == 0 { plan.layout.n } else { WIDTH };
+    debug_assert_eq!(n, plan.layout.n);
+    sparse_product(
+        n,
+        plan,
+        h_sparse,
+        rho,
+        scratch_re,
+        scratch_im,
+        |h, src, re, im| unsafe { avx2_fma_row(h, src, re, im) },
+    );
+}
+
+// Inline the traversal into the ISA-specific caller so LLVM sees constant
+// slice lengths and can unroll vector loads without per-edge ISA dispatch.
+#[inline(always)]
+fn sparse_product(
+    n: usize,
+    plan: &PreparedLindbladPlan,
+    h_sparse: &[Complex64],
+    rho: &[Complex64],
+    scratch_re: &mut [f64],
+    scratch_im: &mut [f64],
+    update: impl Fn(Complex64, &[Complex64], &mut [f64], &mut [f64]),
+) {
+    let p = &plan.hamiltonian_sparse_pattern;
+    for i in 0..n {
+        // Zero each row just before accumulating into it, while it is cache-hot,
+        // instead of a separate full pass over both n*n scratch buffers.
+        scratch_re[i * n..(i + 1) * n].fill(0.0);
+        scratch_im[i * n..(i + 1) * n].fill(0.0);
+        for ptr in p.row_ptrs[i]..p.row_ptrs[i + 1] {
+            let k = p.col_indices[ptr];
+            let h = h_sparse[ptr];
+            if k == i || h == Complex64::ZERO {
+                continue;
+            }
+            update(
+                h,
+                &rho[k * n..(k + 1) * n],
+                &mut scratch_re[i * n..(i + 1) * n],
+                &mut scratch_im[i * n..(i + 1) * n],
+            );
+        }
+        for cp in p.col_ptrs[i]..p.col_ptrs[i + 1] {
+            let k = p.row_indices_csc[cp];
+            let h = h_sparse[p.csc_to_csr[cp]].conj();
+            if h == Complex64::ZERO {
+                continue;
+            }
+            update(
+                h,
+                &rho[k * n..(k + 1) * n],
+                &mut scratch_re[i * n..(i + 1) * n],
+                &mut scratch_im[i * n..(i + 1) * n],
+            );
+        }
+    }
+}
+
 /// Sparse off-diagonal H*rho, followed by vectorized diagonal evolution,
 /// structured decay and stores directly into the solver's packed output.
 #[allow(clippy::too_many_arguments)]
@@ -146,42 +220,32 @@ pub(super) fn packed_rhs(
     if p.n != n || h_sparse.len() != p.nnz {
         return Err("invalid Hamiltonian sparsity dimensions for CPU kernel".into());
     }
-    for i in 0..n {
-        // Zero each row just before accumulating into it, while it is cache-hot,
-        // instead of a separate full pass over both n*n scratch buffers.
-        scratch_re[i * n..(i + 1) * n].fill(0.0);
-        scratch_im[i * n..(i + 1) * n].fill(0.0);
-        for ptr in p.row_ptrs[i]..p.row_ptrs[i + 1] {
-            let k = p.col_indices[ptr];
-            let h = h_sparse[ptr];
-            if k == i || h == Complex64::ZERO {
-                continue;
-            }
-            row_update(
-                plan.cpu_kernel,
-                h,
-                &rho[k * n..(k + 1) * n],
-                &mut scratch_re[i * n..(i + 1) * n],
-                &mut scratch_im[i * n..(i + 1) * n],
-            );
-        }
-        for cp in p.col_ptrs[i]..p.col_ptrs[i + 1] {
-            let k = p.row_indices_csc[cp];
-            let h = h_sparse[p.csc_to_csr[cp]].conj();
-            if h == Complex64::ZERO {
-                continue;
-            }
-            row_update(
-                plan.cpu_kernel,
-                h,
-                &rho[k * n..(k + 1) * n],
-                &mut scratch_re[i * n..(i + 1) * n],
-                &mut scratch_im[i * n..(i + 1) * n],
-            );
-        }
-    }
     #[cfg(target_arch = "x86_64")]
     {
+        if plan.cpu_kernel.is_avx2_fma() {
+            // SAFETY: CpuKernel::resolve verified both AVX2 and FMA.
+            unsafe {
+                macro_rules! dispatch_width {
+                    ($($width:literal),+) => {
+                        match n {
+                            $($width => product_avx2_fma::<$width>(plan,h_sparse,rho,scratch_re,scratch_im),)+
+                            _ => product_avx2_fma::<0>(plan,h_sparse,rho,scratch_re,scratch_im),
+                        }
+                    };
+                }
+                dispatch_width!(10, 17, 26, 29, 38, 40, 49, 70);
+            }
+        } else {
+            sparse_product(
+                n,
+                plan,
+                h_sparse,
+                rho,
+                scratch_re,
+                scratch_im,
+                |h, src, re, im| row_update(plan.cpu_kernel, h, src, re, im),
+            );
+        }
         // SAFETY: all optimized choices require AVX2, checked once by resolve.
         // Buffer lengths were checked above; j+4<=n bounds all contiguous loads
         // and transposed gathers. Scalar transfer indexing is bounds-checked.
@@ -311,7 +375,7 @@ unsafe fn avx2_row(h: Complex64, rho: &[Complex64], re: &mut [f64], im: &mut [f6
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn avx2_fma_row(h: Complex64, rho: &[Complex64], re: &mut [f64], im: &mut [f64]) {
+pub(in crate::lindblad) unsafe fn avx2_fma_row(h: Complex64, rho: &[Complex64], re: &mut [f64], im: &mut [f64]) {
     use std::arch::x86_64::*;
     let hr = _mm256_set1_pd(h.re);
     let hi = _mm256_set1_pd(h.im);

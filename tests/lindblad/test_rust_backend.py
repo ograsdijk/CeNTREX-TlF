@@ -3018,3 +3018,31 @@ def test_single_solve_without_saveat_matches_dense_saveat() -> None:
         plan, packed, 0.0, 50.0, 1e-12, 1e-10, 1e-3, saveat=times, output="full"
     )
     np.testing.assert_allclose(values, np.asarray(again).reshape(times.size, width), atol=1e-12)
+
+
+@pytest.mark.parametrize("solver", ["dopri5", "tsit5", "fixed_rk4"])
+@pytest.mark.parametrize("threads", [1, 4])
+def test_shared_initial_state_matches_independent_rows(solver: str, threads: int) -> None:
+    from centrex_tlf.lindblad.batch import parameter_scan
+
+    system = _make_two_level_system()
+    omega, delta = map(str, system.coupling_symbols)
+    prepared = prepare_lindblad_problem(system, {omega: 0.6, delta: 0.0}, backend="rust")
+    params = np.array([[0.7, 0.2], [0.2, -0.7], [0.7, 0.2], [0.0, 0.0]])
+    # Exercise non-contiguous packed input and repeated non-Cartesian parameter rows.
+    packed = np.zeros(2 * prepared.layout.packed_len)
+    packed[::2] = prepared.layout.pack(_ground_state_density())
+    options = dict(
+        solver=solver, dt=0.001, output="selected", output_indices=[(0, 1), (1, 0)],
+        output_when="saveat", saveat=[0.0, 0.0123, 0.05], parameter_slots=[omega, delta],
+    )
+    result = parameter_scan(
+        prepared, packed[::2], (0.0, 0.05), parameter_batch=params, threads=threads, **options
+    )
+    for index, row in enumerate(params):
+        single = solve_lindblad_batch(
+            prepared, packed[::2].copy()[None], (0.0, 0.05), parameter_batch=row[None],
+            parallel=False, **options
+        )
+        np.testing.assert_array_equal(single.t, result.t)
+        np.testing.assert_array_equal(single.values[0], result.values[index])

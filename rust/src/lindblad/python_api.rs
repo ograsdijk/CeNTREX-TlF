@@ -1,3 +1,4 @@
+use super::rhs::reduced::solve;
 use crate::lindblad::ode_batch::{
     build_extractions, validate_integral_weights, validate_output_indices,
 };
@@ -8,7 +9,7 @@ use crate::lindblad::rhs::{
     rhs_matrix_into, rhs_matrix_into_with_profile, rhs_packed, rhs_packed_into_with_profile,
     rhs_split_into_with_profile, ExecutionMode, RhsOptions, RhsProfileStats, RhsWorkspace,
 };
-use crate::ode::batch::{solve_single, OdeSolver};
+use crate::ode::batch::{AdaptiveWorkspace, OdeSolver};
 use crate::ode::output::{
     FullAndIntegralOutput, FullOutput, IntegralMethod, OdeOutputValues, PopulationsOutput,
     SelectedOutput, WeightedIntegralOutput, WeightedRateOutput,
@@ -321,6 +322,7 @@ pub fn create_lindblad_rhs_evaluator_py(
         mode: execution_mode,
         rhs_options: RhsOptions {
             use_split_input_rhs,
+            ..Default::default()
         },
         workspace: RefCell::new(RhsWorkspace::new(&plan)),
         profiling_enabled: Cell::new(false),
@@ -345,6 +347,7 @@ pub fn lindblad_rhs_py<'py>(
         execution_mode,
         RhsOptions {
             use_split_input_rhs,
+            ..Default::default()
         },
     )
     .map_err(PyValueError::new_err)?;
@@ -368,6 +371,7 @@ pub fn lindblad_jvp_py<'py>(
         execution_mode,
         RhsOptions {
             use_split_input_rhs,
+            ..Default::default()
         },
     )
     .map_err(PyValueError::new_err)?;
@@ -433,7 +437,7 @@ fn parse_stop_event(
 /// Initial save-buffer length (in time points) when every step is saved.
 const INITIAL_SAVE_CAPACITY: usize = 1024;
 
-#[pyfunction(signature = (plan, packed_rho0, t0, t1, abstol, reltol, dt, saveat = None, save_start = true, maxiters = 100000, mode = "expanded_sparse", solver = "dopri5", output = "full", output_indices = None, output_when = "saveat", integral_weights = None, stop_event = None, use_split_input_rhs = true, integral_method = "solver"))]
+#[pyfunction(signature = (plan, packed_rho0, t0, t1, abstol, reltol, dt, saveat = None, save_start = true, maxiters = 100000, mode = "expanded_sparse", solver = "dopri5", output = "full", output_indices = None, output_when = "saveat", integral_weights = None, stop_event = None, use_split_input_rhs = true, integral_method = "solver", density_reduction = "auto"))]
 pub fn solve_lindblad_ode_py<'py>(
     py: Python<'py>,
     plan: PyRef<'py, PreparedLindbladPlan>,
@@ -455,6 +459,7 @@ pub fn solve_lindblad_ode_py<'py>(
     stop_event: Option<&Bound<'py, PyAny>>,
     use_split_input_rhs: bool,
     integral_method: &str,
+    density_reduction: &str,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Py<PyAny>, usize, Py<PyDict>)> {
     let execution_mode = ExecutionMode::from_str(mode).map_err(PyValueError::new_err)?;
     let ode_solver = OdeSolver::from_str(solver).map_err(PyValueError::new_err)?;
@@ -516,6 +521,8 @@ pub fn solve_lindblad_ode_py<'py>(
     let event = parse_stop_event(stop_event, &plan)?;
     let rhs_options = RhsOptions {
         use_split_input_rhs,
+        density_reduction: super::rhs::DensityReduction::parse(density_reduction)
+            .map_err(PyValueError::new_err)?,
     };
     let integral_weights = match output {
         "weighted_integral"
@@ -559,12 +566,30 @@ pub fn solve_lindblad_ode_py<'py>(
             Ok(match output {
                 "populations" => {
                     let mut out = PopulationsOutput::new((0..n).collect(), capacity);
-                    let s = solve_single(&mut rhs, y0, t0, t1, &options, &mut out, ode_solver)?;
+                    let s = solve(
+                        &mut rhs,
+                        y0,
+                        t0,
+                        t1,
+                        &options,
+                        &mut out,
+                        ode_solver,
+                        &mut AdaptiveWorkspace::default(),
+                    )?;
                     (out.finish(), s)
                 }
                 "selected" => {
                     let mut out = SelectedOutput::new(extractions, capacity);
-                    let s = solve_single(&mut rhs, y0, t0, t1, &options, &mut out, ode_solver)?;
+                    let s = solve(
+                        &mut rhs,
+                        y0,
+                        t0,
+                        t1,
+                        &options,
+                        &mut out,
+                        ode_solver,
+                        &mut AdaptiveWorkspace::default(),
+                    )?;
                     (out.finish(), s)
                 }
                 "weighted_integral" | "photon_integral" | "excited_population" => {
@@ -574,22 +599,58 @@ pub fn solve_lindblad_ode_py<'py>(
                         capacity,
                         integral_method,
                     );
-                    let s = solve_single(&mut rhs, y0, t0, t1, &options, &mut out, ode_solver)?;
+                    let s = solve(
+                        &mut rhs,
+                        y0,
+                        t0,
+                        t1,
+                        &options,
+                        &mut out,
+                        ode_solver,
+                        &mut AdaptiveWorkspace::default(),
+                    )?;
                     (out.finish(), s)
                 }
                 "full_and_integral" => {
                     let mut out = FullAndIntegralOutput::new(dim, integral_weights, capacity);
-                    let s = solve_single(&mut rhs, y0, t0, t1, &options, &mut out, ode_solver)?;
+                    let s = solve(
+                        &mut rhs,
+                        y0,
+                        t0,
+                        t1,
+                        &options,
+                        &mut out,
+                        ode_solver,
+                        &mut AdaptiveWorkspace::default(),
+                    )?;
                     (out.finish(), s)
                 }
                 "weighted_rate" | "photon_rate" | "excited_population_rate" => {
                     let mut out = WeightedRateOutput::new(integral_weights, capacity);
-                    let s = solve_single(&mut rhs, y0, t0, t1, &options, &mut out, ode_solver)?;
+                    let s = solve(
+                        &mut rhs,
+                        y0,
+                        t0,
+                        t1,
+                        &options,
+                        &mut out,
+                        ode_solver,
+                        &mut AdaptiveWorkspace::default(),
+                    )?;
                     (out.finish(), s)
                 }
                 _ => {
                     let mut out = FullOutput::new(dim, capacity);
-                    let s = solve_single(&mut rhs, y0, t0, t1, &options, &mut out, ode_solver)?;
+                    let s = solve(
+                        &mut rhs,
+                        y0,
+                        t0,
+                        t1,
+                        &options,
+                        &mut out,
+                        ode_solver,
+                        &mut AdaptiveWorkspace::default(),
+                    )?;
                     (out.finish(), s)
                 }
             })
@@ -607,6 +668,7 @@ pub fn solve_lindblad_ode_py<'py>(
     d.set_item("accepted_steps", stats.accepted_steps)?;
     d.set_item("rejected_steps", stats.rejected_steps)?;
     d.set_item("rhs_calls", stats.rhs_calls)?;
+    d.set_item("reduced_trajectories", stats.reduced_trajectories)?;
     d.set_item("event_triggered", stats.event_triggered)?;
     if stats.event_triggered {
         d.set_item("event_time", stats.event_time)?;
@@ -615,7 +677,7 @@ pub fn solve_lindblad_ode_py<'py>(
     Ok((times_array, values, r.width, d.unbind()))
 }
 
-#[pyfunction(signature = (plan, packed_rho0_batch, t0, t1, abstol, reltol, dt, saveat = None, save_start = true, maxiters = 100000, mode = "expanded_sparse", solver = "dopri5", output = "populations", output_indices = None, output_when = "final", integral_weights = None, parameter_slot_indices = None, parameter_batch = None, parallel = true, threads = None, stop_event = None, use_split_input_rhs = true, integral_method = "solver"))]
+#[pyfunction(signature = (plan, packed_rho0_batch, t0, t1, abstol, reltol, dt, saveat = None, save_start = true, maxiters = 100000, mode = "expanded_sparse", solver = "dopri5", output = "populations", output_indices = None, output_when = "final", integral_weights = None, parameter_slot_indices = None, parameter_batch = None, parallel = true, threads = None, stop_event = None, use_split_input_rhs = true, integral_method = "solver", simd_lanes = 1, density_reduction = "auto"))]
 #[allow(clippy::too_many_arguments)]
 pub fn solve_lindblad_batch_ode_py<'py>(
     py: Python<'py>,
@@ -642,6 +704,8 @@ pub fn solve_lindblad_batch_ode_py<'py>(
     stop_event: Option<&Bound<'py, PyAny>>,
     use_split_input_rhs: bool,
     integral_method: &str,
+    simd_lanes: usize,
+    density_reduction: &str,
 ) -> PyResult<(
     Bound<'py, PyArray1<f64>>,
     Py<PyAny>,
@@ -653,6 +717,8 @@ pub fn solve_lindblad_batch_ode_py<'py>(
     let execution_mode = ExecutionMode::from_str(mode).map_err(PyValueError::new_err)?;
     let rhs_options = RhsOptions {
         use_split_input_rhs,
+        density_reduction: super::rhs::DensityReduction::parse(density_reduction)
+            .map_err(PyValueError::new_err)?,
     };
     let ode_solver = OdeSolver::from_str(solver).map_err(PyValueError::new_err)?;
     let integral_method =
@@ -669,10 +735,15 @@ pub fn solve_lindblad_batch_ode_py<'py>(
             plan.layout.packed_len()
         )));
     }
-    let y0_batch = packed_rho0_batch
-        .as_slice()
-        .map_err(PyValueError::new_err)?
-        .to_vec();
+    // A broadcast view repeats one packed state. Own just that row while the GIL is released.
+    let y0_batch = if trajectory_count > 0 && packed_rho0_batch.strides()[0] == 0 {
+        packed_rho0_batch.as_array().row(0).to_vec()
+    } else {
+        packed_rho0_batch
+            .as_slice()
+            .map_err(PyValueError::new_err)?
+            .to_vec()
+    };
     let mut saveat_vec = saveat
         .map(|a| a.as_slice().map(|s| s.to_vec()))
         .transpose()
@@ -739,6 +810,7 @@ pub fn solve_lindblad_batch_ode_py<'py>(
                 &slot_indices,
                 param_values.as_deref(),
                 event,
+                simd_lanes,
                 parallel,
                 threads,
             )
@@ -761,6 +833,8 @@ pub fn solve_lindblad_batch_ode_py<'py>(
     d.set_item("accepted_steps", result.stats.accepted_steps)?;
     d.set_item("rejected_steps", result.stats.rejected_steps)?;
     d.set_item("rhs_calls", result.stats.rhs_calls)?;
+    d.set_item("reduced_trajectories", result.stats.reduced_trajectories)?;
+    d.set_item("simd_groups", result.stats.simd_groups)?;
     let event_count = result
         .event_triggered
         .iter()
@@ -773,7 +847,7 @@ pub fn solve_lindblad_batch_ode_py<'py>(
     Ok((times, values, result.width, result.time_count, d.unbind()))
 }
 
-#[pyfunction(signature = (plan, packed_rho0, t0, t1, abstol, reltol, dt, parameter_slot_indices, parameter_axes, parameter_axis_lengths, saveat = None, save_start = true, maxiters = 100000, mode = "expanded_sparse", solver = "dopri5", output = "populations", output_indices = None, output_when = "final", integral_weights = None, parallel = true, threads = None, stop_event = None, use_split_input_rhs = true, integral_method = "solver"))]
+#[pyfunction(signature = (plan, packed_rho0, t0, t1, abstol, reltol, dt, parameter_slot_indices, parameter_axes, parameter_axis_lengths, saveat = None, save_start = true, maxiters = 100000, mode = "expanded_sparse", solver = "dopri5", output = "populations", output_indices = None, output_when = "final", integral_weights = None, parallel = true, threads = None, stop_event = None, use_split_input_rhs = true, integral_method = "solver", density_reduction = "auto"))]
 #[allow(clippy::too_many_arguments)]
 pub fn solve_lindblad_grid_ode_py<'py>(
     py: Python<'py>,
@@ -801,6 +875,7 @@ pub fn solve_lindblad_grid_ode_py<'py>(
     stop_event: Option<&Bound<'py, PyAny>>,
     use_split_input_rhs: bool,
     integral_method: &str,
+    density_reduction: &str,
 ) -> PyResult<(
     Bound<'py, PyArray1<f64>>,
     Py<PyAny>,
@@ -812,6 +887,8 @@ pub fn solve_lindblad_grid_ode_py<'py>(
     let execution_mode = ExecutionMode::from_str(mode).map_err(PyValueError::new_err)?;
     let rhs_options = RhsOptions {
         use_split_input_rhs,
+        density_reduction: super::rhs::DensityReduction::parse(density_reduction)
+            .map_err(PyValueError::new_err)?,
     };
     let ode_solver = OdeSolver::from_str(solver).map_err(PyValueError::new_err)?;
     let integral_method =
@@ -907,6 +984,7 @@ pub fn solve_lindblad_grid_ode_py<'py>(
     d.set_item("accepted_steps", result.stats.accepted_steps)?;
     d.set_item("rejected_steps", result.stats.rejected_steps)?;
     d.set_item("rhs_calls", result.stats.rhs_calls)?;
+    d.set_item("reduced_trajectories", result.stats.reduced_trajectories)?;
     let event_count = result
         .event_triggered
         .iter()

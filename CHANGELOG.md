@@ -1,9 +1,94 @@
 # Changelog
 
+## 0.4.3
+
+Includes the changes prepared as 0.4.2, which was not published. The B-state constants are
+unchanged.
+
+### Changed
+
+- Use all seven Hoeft & Nair (1987) X rotational coefficients for 205TlF
+  and 203TlF. Python and Rust include the signed sextic term. Rebuild
+  native extensions and regenerate frequency-dependent caches. Use
+  `x_rotational_constants(isotope, v)` for B, D, H in Hz. Changing the
+  rotational isotope does not supply isotope-specific hyperfine constants.
+
+### Fixed
+
+- CUDA ODE solves no longer reject Hamiltonians whose diagonal has only
+  rounding-level imaginary parts. This blocked the R(3) systems with
+  "CUDA Hamiltonian diagonal is not real".
+- Preserve explicit nanosecond samples with `save_start=False` in single,
+  batch and grid solves. Only an exact start time is removed. Single and
+  batch solves now share time normalization and statistics handling.
+- The NIST TlF constants table URL (`.../Diatomic/Html/Tables/TlF.html`) returns 404. The
+  references in `constants.py` now cite its Wayback Machine snapshot (2026-01-09) plus the live
+  NIST TlF entry page and line list.
+- AGENTS.md dated the B-state Zeeman sign fix to after 0.4.1. It shipped in 0.4.1.
+- Examples: repair notebooks and scripts that no longer ran. The rotational cooling scans used
+  `reltol=1e-3`, which overestimated the population left outside J=0 by about 3x; they now use
+  `reltol=1e-6`. Examples whose results changed between runs because of the 1e-5 G default field
+  now use 1e-3 or 1e-2 G. Several constant-drive examples use `solver="dense_eig"`.
+
+### Performance
+
+- `simd_lanes` now also groups detuning scans on the CPU, in `parameter_scan`,
+  `grid_scan` and `parameter_batch`. Off by default. With four lanes and
+  `density_reduction="on"` it was 1.2 to 1.5x faster on 17 to 38 levels.
+  `simd_lanes="auto"` groups only when that is expected to be faster.
+- Add `CudaSolverOptions(coupling_precision="single")`, off by default. It
+  evaluates the laser and microwave coupling products of the coherences in
+  FP32 and keeps everything else in FP64. On an RTX 5070 Ti it was 1.5 to 2.5x
+  faster with density reduction for 38 to 70 levels, and slower for 10 to 17
+  levels. See the [solver guide](README_OBE_SOLVER.md#single-precision-couplings-on-cuda).
+- Enable optional block reduction inside shared-drive SIMD groups with
+  `density_reduction="on"` and `simd_lanes=2`, `4` or `8`. Grouped solves
+  still use full coordinates by default. Incompatible initial coherences
+  raise an error identifying the trajectory.
+
+- Vectorize adaptive DOPRI5 and Tsit5 stage arithmetic and single-trajectory
+  error estimation on AVX2, with a scalar fallback.
+- Automatically skip disconnected density blocks in eligible independent
+  AVX2/FMA solves. Use `density_reduction="off"` to compare the full path
+  or `"on"` to require blocks. See the [solver guide](README_OBE_SOLVER.md#adaptive-cpu-density-reduction).
+- Share packed initial states across static dense grid points, expand CUDA
+  inputs by device batch, and cache line-specific field interpolation.
+
+- Reuse symbolic rotating-frame diagonals across compatible OBE builds.
+  Each build recomputes the coupling graph, numerical energies and amplitudes.
+- Use precompiled AVX2/FMA commutator rows for 10, 17, 26, 29, 38, 40, 49 and
+  70 levels in the default packed CPU path. Other sizes use dynamic widths.
+  Rebuild the Rust extension when updating a source checkout.
+- Add optional `simd_lanes=2`, `4` or `8` to `solve_lindblad_batch` and
+  `initial_condition_scan` for shared-parameter CPU DOPRI5 and Tsit5 solves
+  on AVX2/FMA. The default remains independent stepping (`simd_lanes=1`).
+- Add `CudaLindbladSession(prepared)` and the `cuda_session=` argument for
+  repeated fixed-step CUDA ODE solves and scans. Compatible calls reuse
+  device buffers and captured graphs. Results report workspace hits and
+  builds in metadata. See the [examples](README.md#lindblad-solver-performance-options)
+  and [paired benchmarks](benchmarks/performance_investigation_042/implementation.md).
+
+### Packaging
+
+- Releases include a source archive as well as wheels, and every wheel is installed and
+  checked before publishing. The Windows debug symbol file is no longer tracked.
+
 ## 0.4.1
 
 ### Added
 
+- `hamiltonian.field_matrices_X` / `field_matrices_B`, `transitions.build_optical_field_grid`,
+  `utils.plotting.calculate_transition_level_structure` and `plot_transition_level_diagram`
+  take molecular constants (`constants=` for the matrix builders, `X_constants=` /
+  `B_constants=` for the others), as the Hamiltonian and OBE builders already did. Defaults
+  are the library constants, so existing calls are unchanged. A field grid records the
+  values that differ from the library in its `parameters`, builds its save/load physics
+  fingerprint with them, and `TransitionFieldGrid.load(expected=...)` can require them.
+- `tests/hamiltonian/test_B_literature.py`: the zero-field B Hamiltonian against
+  published numbers. Λ-doublet splittings and g_F (sign and magnitude, Rust and Python
+  builders) for J̃ = 1 and 2 against Meijer & Sartakov Table 2, and the J̃ = 1 hyperfine
+  and Λ-doublet splittings against the measurements of Clayburn et al. (PRA 102, 052802)
+  Table I.
 - Rust builder for the B Hamiltonian in the parity basis,
   `generate_coupled_hamiltonian_B_parity_py` (`generate_coupled_hamiltonian_b_parity` in
   `rust/src/generate_hamiltonian.rs`). It expands every parity state into its two signed-Omega
@@ -12,6 +97,35 @@
   `ValueError` for states without a parity, with Omega = 0, or outside the B state.
 - `couplings.utils_compact.CollapseOperators` and `compact_collapse_operators`: collapse
   operators held as (row, column, value) triples, and compaction on that form.
+
+### Fixed
+
+- The coupled-basis docs said `F1 = J + I_F`, `F = F1 + I_Tl`. The Hamiltonians couple the Tl
+  spin first in both X and B: `CoupledBasisState.I1` is the spin the X `c1` (126 kHz) and the B
+  `h1_Tl` terms act on, and X `Hc1` is exactly diagonal in F1 while `Hc2` is not. The
+  `generate_coupled_states_*` docstring, AGENTS.md and an example report now say
+  `F1 = J + I_Tl`, `F = F1 + I_F`, and the generators pass `I_Tl` as `I1`. Both spins are 1/2,
+  so no state, label or number changes.
+- The B-state Zeeman Hamiltonian had the wrong overall sign. `mu_p` used a body-frame
+  moment of `+gL·Ω·μ_B`; the electronic moment is antiparallel to the angular momentum,
+  so it is `-gL·Ω·μ_B` and `H_Z = +gL μ_B B·L`. Magnitudes were right, but every B-state
+  level moved the wrong way in a magnetic field: g_F of J̃ = 1, F₁ = 1/2, F = 1 came out
+  as -0.32 where Meijer & Sartakov (PRA 101, 042506) give +0.32. Fixed in
+  `B_coupled_Omega/zeeman.py`, `B_coupled.py` and `rust/src/b_coupled.rs`; `HZx`, `HZy`
+  and `HZz` all change sign. The X-state Zeeman term was already correct.
+  - Effect: equivalent, to within the kHz/G X-state nuclear Zeeman effect, to reversing
+    the magnetic field. Results with linearly polarized light are unchanged. With
+    circular or elliptical light in a magnetic field, the σ⁺ and σ⁻ components swap
+    sides: up to 0.45 MHz/G (J̃ = 1) or 0.60 MHz/G (J̃ = 2, F₁ = 3/2, F = 1).
+  - Which sublevels a polarization drives was and is correct.
+  - Cached or pickled B Hamiltonians and `.npz` results computed with a nonzero magnetic
+    field are stale. Rebuild the Rust extension (`python -m maturin develop --release`);
+    an old `.pyd` still has the old sign.
+  - Test references follow: `tests/hamiltonian/B_reduced_parity.pkl` and
+    `H_reduced_total.pkl` are regenerated (the old files are reproduced exactly by
+    `BConstants(gL=-1)`, so the sign is the only difference), and the hard-coded Zeeman
+    offsets at the `B = 1e-5 G` placeholder in `tests/lindblad/test_generate_hamiltonian.py`
+    and the g-factors in `tests/hamiltonian/test_hamiltonian.py` change sign.
 
 ### Performance
 
@@ -90,8 +204,35 @@
   This matters to code that evaluates `H(E, B)` at every time step, such as the
   `centrex-state-prep` simulator.
 
+### Changed
+
+- `State.remove_small_components` compares with the built-in `abs` instead of `np.abs`. A
+  component whose amplitude is within one rounding step of the tolerance could in
+  principle be kept or dropped differently.
+- Wigner symbols with all angular momenta up to 40 now come from the Rust
+  implementation, so they differ from sympy's values in the last digit (5e-16 relative
+  up to J = 20, 5e-15 at J = 40). Everything built from the Python wrappers moves by the
+  same amount: dipole matrix elements, branching ratios, collapse matrices and the
+  off-diagonal elements of `H_symbolic` changed by at most 5e-16 relative on four test
+  systems, and field-grid strengths by 1.2e-15. `H_int`, level energies and purities are
+  bitwise unchanged; the X and B Hamiltonians already used Rust's Wigner code.
+- The function returned by `generate_coupled_hamiltonian_B_function` captures the sum of
+  the field-independent B terms when it is created. Changing those matrices on the
+  Hamiltonian object afterwards no longer affects an existing function; build a new one.
+- `generate_unitary_transformation_matrix` returns the identity for a Hamiltonian without
+  couplings instead of failing inside the solver.
+
 ### Documentation
 
+- `BConstants`: the constants are those of Meijer & Sartakov, PRA 101, 042506 (2020),
+  Table 1, now cited with the fit uncertainties and the accuracy of the model (2-4 MHz
+  for J̃ = 1 against direct measurement, about 8 MHz for J′ ≥ 2). The sign of `H_const`
+  is no longer described as unresolved: -8.1(6)e-8 MHz is the fitted value of Norrgard
+  et al. (2017) and the unsigned entry in the 2020 table is a dropped sign.
+- `B_coupled_Omega/stark.py` quoted the X-state dipole (4.22 D) for the B state; it is
+  2.28 D.
+- `couplings/polarization.py` defines σ⁺/σ⁻ by the ΔmF they drive and states the vector
+  convention, in place of "left"/"right" circular.
 - The AGENTS.md recipe and performance defaults no longer pass
   `execution_mode="expanded_sparse"` to CPU solves. The packed D+S+U kernel has been the
   default since 0.3.1 and is 1.4-1.5x faster on the recipe, with photon numbers agreeing
@@ -117,24 +258,6 @@
   `h1_F`; the Zeeman notes describe the isolated Σ = 0 model. `BConstants.H_const` now
   documents the unresolved sign discrepancy between the 2017 fit (−8.1e-8 MHz, used
   here) and the 2020 table, and the dipole moment cites Clayburn et al. (2020).
-
-### Changed
-
-- `State.remove_small_components` compares with the built-in `abs` instead of `np.abs`. A
-  component whose amplitude is within one rounding step of the tolerance could in
-  principle be kept or dropped differently.
-- Wigner symbols with all angular momenta up to 40 now come from the Rust
-  implementation, so they differ from sympy's values in the last digit (5e-16 relative
-  up to J = 20, 5e-15 at J = 40). Everything built from the Python wrappers moves by the
-  same amount: dipole matrix elements, branching ratios, collapse matrices and the
-  off-diagonal elements of `H_symbolic` changed by at most 5e-16 relative on four test
-  systems, and field-grid strengths by 1.2e-15. `H_int`, level energies and purities are
-  bitwise unchanged; the X and B Hamiltonians already used Rust's Wigner code.
-- The function returned by `generate_coupled_hamiltonian_B_function` captures the sum of
-  the field-independent B terms when it is created. Changing those matrices on the
-  Hamiltonian object afterwards no longer affects an existing function; build a new one.
-- `generate_unitary_transformation_matrix` returns the identity for a Hamiltonian without
-  couplings instead of failing inside the solver.
 
 ## 0.4.0
 

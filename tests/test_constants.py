@@ -42,50 +42,44 @@ def test_xconstants_defaults():
     assert x.D_TlF > 0
 
 
+@pytest.mark.parametrize(
+    "iso,B,D,H,frequency",
+    [(205, 6667355041.75, 5859.4285, -0.00205386, 293114.000),
+     (203, 6672921247.125, 5870.138, -0.00205865, 293358.463)],
+)
+def test_hoeft_nair(iso, B, D, H, frequency):
+    from centrex_tlf.constants import x_rotational_constants, x_rotational_energy_hz
+
+    np.testing.assert_allclose(x_rotational_constants(iso), (B, D, H), rtol=1e-14)
+    levels = x_rotational_energy_hz(np.array([21, 22, 55]), iso)
+    assert abs((levels[1] - levels[0]) / 1e6 - frequency) < 0.040
+    L = 55 * 56
+    assert abs(levels[2] - (B * L - D * L**2 + H * L**3)) < 0.01
+    with pytest.raises(ValueError):
+        x_rotational_constants(204)
+
+
+def test_x_203_dunham_coefficients():
+    from centrex_tlf.constants import (
+        B0_X_203, D0_X_203, H0_X_203, Y01_X_203, Y11_X_203, Y21_X_203,
+        Y31_X_203, Y02_X_203, Y12_X_203, Y03_X_203, x_rotational_constants,
+    )
+    assert B0_X_203 == Y01_X_203 + Y11_X_203 / 2 + Y21_X_203 / 4 + Y31_X_203 / 8
+    assert D0_X_203 == -Y02_X_203 - Y12_X_203 / 2
+    assert H0_X_203 == Y03_X_203
+    assert x_rotational_constants(203, 1) == (
+        Y01_X_203 + Y11_X_203 * 1.5 + Y21_X_203 * 2.25 + Y31_X_203 * 3.375,
+        -Y02_X_203 - 1.5 * Y12_X_203, Y03_X_203,
+    )
+
+
 def test_x_dunham_coefficients():
-    assert Y01_X == 6689.8736e6
-    assert Y11_X == -45.0843e6
-    assert Y21_X == 0.0942e6
-    assert Y02_X == -5.84e3
-
-
-def test_x_b0_derived_from_dunham_coefficients():
-    assert B0_X == Y01_X + Y11_X / 2 + Y21_X / 4
-    assert np.isclose(B0_X, 6.667355000e9)
-
-
-def test_x_d0_derived_from_dunham_coefficients():
-    assert D0_X == -Y02_X
-    assert np.isclose(D0_X, 5.84e3)
-
-
-def test_xconstants_rotational_defaults_match_derived_values():
-    x = XConstants()
-    assert x.B_rot == B0_X
-    assert x.D_rot == D0_X
-
-
-def test_x_rotational_energy_levels():
-    x = XConstants()
-    for J in (0, 1, 2, 3):
-        JJ1 = J * (J + 1)
-        expected = B0_X * JJ1 - D0_X * JJ1**2
-        E_J = x.B_rot * JJ1 - x.D_rot * JJ1**2
-        assert expected == E_J
-
-
-def test_x_rotational_energy_differs_from_old_rigid_rotor_model():
-    # Old model: B_rot = B_epsilon - alpha_e/2, no centrifugal distortion.
-    old_B_rot = 6.689873e9 - 45.0843e6 / 2
-    for J in (1, 2, 3):
-        JJ1 = J * (J + 1)
-        old_E_J = old_B_rot * JJ1
-        new_E_J = B0_X * JJ1 - D0_X * JJ1**2
-        # The correction is dominated by the ~24.15 kHz shift in B0 (times
-        # J(J+1)) with a small additional centrifugal-distortion term.
-        expected_correction = (B0_X - old_B_rot) * JJ1 - D0_X * JJ1**2
-        assert np.isclose(new_E_J - old_E_J, expected_correction)
-        assert new_E_J != old_E_J
+    from centrex_tlf.constants import H0_X, Y03_X, Y12_X, Y31_X
+    assert B0_X == Y01_X + Y11_X / 2 + Y21_X / 4 + Y31_X / 8
+    assert D0_X == -Y02_X - Y12_X / 2
+    assert XConstants().H_rot == H0_X == Y03_X
+    assert XConstants().D_rot == D0_X
+    assert XConstants().B_rot == B0_X
 
 
 def test_x_vibrational_dipole_moments():
@@ -138,10 +132,10 @@ def test_general_uncoupled_hrot_uses_common_d_rot_field():
     x = XConstants()
     result = Hrot(psi, x)
     JJ1 = 2 * 3
-    expected = x.B_rot * JJ1 - x.D_rot * JJ1**2
+    expected = x.B_rot * JJ1 - x.D_rot * JJ1**2 + x.H_rot * JJ1**3
     (amp, state) = result.data[0]
     assert state == psi
-    assert np.isclose(amp, expected)
+    assert np.isclose(amp, expected, atol=1e-5, rtol=0)
 
 
 def test_bconstants_defaults():

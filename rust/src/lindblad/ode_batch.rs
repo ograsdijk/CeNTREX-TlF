@@ -1,7 +1,8 @@
+use super::rhs::reduced::solve as solve_with_workspace;
 use crate::lindblad::ode_impl::{LindbladRhs, LindbladStopEvent};
 use crate::lindblad::plan::PreparedLindbladPlan;
 use crate::lindblad::rhs::{ExecutionMode, RhsOptions};
-use crate::ode::batch::{solve_single, OdeSolver};
+use crate::ode::batch::{AdaptiveWorkspace, OdeSolver};
 use crate::ode::common::build_save_plan;
 use crate::ode::output::{
     FullAndIntegralOutput, FullOutput, IntegralMethod, OdeOutputResult, OdeOutputValues,
@@ -96,6 +97,23 @@ enum ConcreteOutput {
 }
 
 impl ConcreteOutput {
+    fn real_values(&self) -> Result<&[f64], String> {
+        match self {
+            Self::Populations(o) => Ok(o.values()),
+            Self::Full(o) => Ok(o.values()),
+            Self::FullAndIntegral(o) => Ok(o.values()),
+            Self::WeightedIntegral(o) => Ok(o.values()),
+            Self::WeightedRate(o) => Ok(o.values()),
+            Self::Selected(_) => Err("expected real batch output".into()),
+        }
+    }
+    fn complex_values(&self) -> Result<&[Complex64], String> {
+        match self {
+            Self::Selected(o) => Ok(o.values()),
+            _ => Err("expected complex batch output".into()),
+        }
+    }
+
     fn reset(&mut self) {
         match self {
             Self::Populations(o) => o.reset(),
@@ -107,22 +125,33 @@ impl ConcreteOutput {
         }
     }
 
-    fn solve<R: OdeRhs>(
+    fn solve(
         &mut self,
-        rhs: &mut R,
+        rhs: &mut LindbladRhs,
         y0: &[f64],
         t0: f64,
         t1: f64,
         options: &OdeOptions,
         solver: OdeSolver,
+        workspace: &mut AdaptiveWorkspace,
     ) -> Result<OdeStats, String> {
         match self {
-            Self::Populations(o) => solve_single(rhs, y0, t0, t1, options, o, solver),
-            Self::Selected(o) => solve_single(rhs, y0, t0, t1, options, o, solver),
-            Self::Full(o) => solve_single(rhs, y0, t0, t1, options, o, solver),
-            Self::FullAndIntegral(o) => solve_single(rhs, y0, t0, t1, options, o, solver),
-            Self::WeightedIntegral(o) => solve_single(rhs, y0, t0, t1, options, o, solver),
-            Self::WeightedRate(o) => solve_single(rhs, y0, t0, t1, options, o, solver),
+            Self::Populations(o) => {
+                solve_with_workspace(rhs, y0, t0, t1, options, o, solver, workspace)
+            }
+            Self::Selected(o) => {
+                solve_with_workspace(rhs, y0, t0, t1, options, o, solver, workspace)
+            }
+            Self::Full(o) => solve_with_workspace(rhs, y0, t0, t1, options, o, solver, workspace),
+            Self::FullAndIntegral(o) => {
+                solve_with_workspace(rhs, y0, t0, t1, options, o, solver, workspace)
+            }
+            Self::WeightedIntegral(o) => {
+                solve_with_workspace(rhs, y0, t0, t1, options, o, solver, workspace)
+            }
+            Self::WeightedRate(o) => {
+                solve_with_workspace(rhs, y0, t0, t1, options, o, solver, workspace)
+            }
         }
     }
 
@@ -236,6 +265,7 @@ pub fn solve_batch_ode(
     parameter_slot_indices: &[usize],
     parameter_batch: Option<&[Complex64]>,
     stop_event: Option<LindbladStopEvent>,
+    simd_lanes: usize,
     parallel: bool,
     threads: Option<usize>,
 ) -> Result<BatchOdeResult, String> {
@@ -252,7 +282,8 @@ pub fn solve_batch_ode(
         return Err("output='full_and_integral' currently supports only adaptive solvers".into());
     }
 
-    if y0_batch.len() != trajectory_count * dim {
+    let shared = y0_batch.len() == dim;
+    if !shared && y0_batch.len() != trajectory_count * dim {
         return Err(format!(
             "y0_batch length {} != trajectory_count {} * dim {}",
             y0_batch.len(),
@@ -309,6 +340,46 @@ pub fn solve_batch_ode(
         other => return Err(format!("unknown output mode: {other:?}")),
     };
 
+    if simd_lanes != 1 {
+        // Zero selects four lanes when grouping is expected to pay off.
+        let auto = simd_lanes == 0;
+        let supported = matches!(solver, OdeSolver::Dopri5 | OdeSolver::Tsit5)
+            && execution_mode
+                == ExecutionMode::ExperimentalStructuredSparseDenseDiagSoaSingleUnpack
+            && stop_event.is_none()
+            && integral_method != IntegralMethod::Sampled
+            && options.saveat.is_some();
+        if !supported && !auto {
+            return Err("simd_lanes requires a shared structured CPU plan, dopri5 or tsit5, fixed output times, and no events".into());
+        }
+        let mut batch = lanes::Batch {
+            slots: parameter_slot_indices,
+            parameters: parameter_batch,
+            reduce: rhs_options.density_reduction == super::rhs::DensityReduction::On,
+            plan,
+            solver,
+            y0_batch,
+            trajectory_count,
+            t0,
+            t1,
+            options,
+            output: &output_spec,
+            parallel,
+            threads,
+        };
+        if !auto {
+            return match simd_lanes {
+                2 => batch.solve::<2>(),
+                4 => batch.solve::<4>(),
+                8 => batch.solve::<8>(),
+                _ => Err("simd_lanes must be 0, 1, 2, 4 or 8".into()),
+            };
+        }
+        if supported && batch.worth_grouping(rhs_options.density_reduction) {
+            batch.reduce = true;
+            return batch.solve::<4>();
+        }
+    }
     // Reuse per-thread workers (RHS + workspace + output buffers) across
     // trajectories, mirroring solve_grid_ode_direct's GridWorker pattern,
     // instead of constructing a fresh LindbladRhs/workspace per trajectory.
@@ -324,10 +395,8 @@ pub fn solve_batch_ode(
             stop_event.clone(),
         )
     };
-    let solve_with_worker = |worker: &mut GridWorker,
-                             trajectory: usize|
-     -> Result<(OdeOutputResult, OdeStats), String> {
-        let y0_start = trajectory * dim;
+    let run = |worker: &mut GridWorker, trajectory: usize| -> Result<OdeStats, String> {
+        let y0_start = if shared { 0 } else { trajectory * dim };
         let y0 = &y0_batch[y0_start..y0_start + dim];
         let param_values = if use_overrides {
             let batch = parameter_batch.unwrap();
@@ -345,6 +414,62 @@ pub fn solve_batch_ode(
             parameter_slot_indices,
             param_values,
         )
+    };
+
+    // A known save grid lets workers reuse their output and write disjoint rows.
+    if stop_event.is_none()
+        && t1 > t0
+        && output_spec.width() > 0
+        && integral_method != IntegralMethod::Sampled
+        && options.saveat.is_some()
+    {
+        if let Some(times) = fixed_output_times(output_when, t0, t1, options)? {
+            let width = output_spec.width();
+            let time_count = times.len();
+            let stride = width.checked_mul(time_count).ok_or("batch row too large")?;
+            let len = stride
+                .checked_mul(trajectory_count)
+                .ok_or("batch output too large")?;
+            if stride > 0 {
+                let (values, stats) = if output_spec.is_complex() {
+                    let mut data = vec![Complex64::ZERO; len];
+                    let stats = fill_batch_rows(
+                        &mut data,
+                        stride,
+                        parallel,
+                        threads,
+                        make_worker,
+                        run,
+                        ConcreteOutput::complex_values,
+                    )?;
+                    (OdeOutputValues::Complex(data), stats)
+                } else {
+                    let mut data = vec![0.0; len];
+                    let stats = fill_batch_rows(
+                        &mut data,
+                        stride,
+                        parallel,
+                        threads,
+                        make_worker,
+                        run,
+                        ConcreteOutput::real_values,
+                    )?;
+                    (OdeOutputValues::Real(data), stats)
+                };
+                return Ok(BatchOdeResult {
+                    times,
+                    values,
+                    width,
+                    time_count,
+                    stats,
+                    event_triggered: vec![false; trajectory_count],
+                    event_times: vec![t1; trajectory_count],
+                });
+            }
+        }
+    }
+    let solve_with_worker = |worker: &mut GridWorker<'_>, trajectory| {
+        run(worker, trajectory).map(|stats| (worker.take_result(), stats))
     };
 
     let results: Vec<Result<(OdeOutputResult, OdeStats), String>> =
@@ -372,7 +497,24 @@ pub fn solve_batch_ode(
                 .collect()
         };
 
-    let is_complex = output_mode == "selected";
+    collect_batch_results(
+        results,
+        trajectory_count,
+        output_spec.is_complex(),
+        stop_event.is_some(),
+        t1,
+    )
+}
+
+mod lanes;
+
+fn collect_batch_results(
+    results: Vec<Result<(OdeOutputResult, OdeStats), String>>,
+    trajectory_count: usize,
+    is_complex: bool,
+    has_event: bool,
+    t1: f64,
+) -> Result<BatchOdeResult, String> {
     let mut ref_times: Option<Vec<f64>> = None;
     let mut all_f64 = Vec::new();
     let mut all_c64 = Vec::new();
@@ -387,6 +529,8 @@ pub fn solve_batch_ode(
         total_stats.accepted_steps += stats.accepted_steps;
         total_stats.rejected_steps += stats.rejected_steps;
         total_stats.rhs_calls += stats.rhs_calls;
+        total_stats.reduced_trajectories += stats.reduced_trajectories;
+        total_stats.simd_groups += stats.simd_groups;
         if stats.event_triggered {
             total_stats.event_triggered = true;
         }
@@ -396,7 +540,7 @@ pub fn solve_batch_ode(
         } else {
             *r.times.last().unwrap_or(&t1)
         });
-        if idx > 0 && (r.width != width || (stop_event.is_none() && r.times.len() != time_count)) {
+        if idx > 0 && (r.width != width || (!has_event && r.times.len() != time_count)) {
             return Err(format!(
                 "trajectory {idx}: produced {} times x {} values, expected {} x {}",
                 r.times.len(),
@@ -407,7 +551,7 @@ pub fn solve_batch_ode(
         }
         width = r.width;
         time_count = r.times.len();
-        if ref_times.is_none() && stop_event.is_none() {
+        if ref_times.is_none() && !has_event {
             ref_times = Some(r.times);
         }
         match r.values {
@@ -418,7 +562,7 @@ pub fn solve_batch_ode(
     }
 
     Ok(BatchOdeResult {
-        times: if stop_event.is_some() {
+        times: if has_event {
             event_times.clone()
         } else {
             ref_times.unwrap_or_default()
@@ -476,12 +620,59 @@ pub fn fill_grid_parameter_values(
     }
 }
 
+/// Each job reuses a worker and copies only the completed row into its final location.
+fn fill_batch_rows<'a, T: Send + Copy>(
+    values: &mut [T],
+    stride: usize,
+    parallel: bool,
+    threads: Option<usize>,
+    make_worker: impl Fn() -> GridWorker<'a> + Send + Sync,
+    run: impl Fn(&mut GridWorker<'a>, usize) -> Result<OdeStats, String> + Send + Sync,
+    extract: fn(&ConcreteOutput) -> Result<&[T], String>,
+) -> Result<OdeStats, String> {
+    let fill = |worker: &mut GridWorker<'a>, (i, row): (usize, &mut [T])| {
+        let stats = run(worker, i).map_err(|e| format!("trajectory {i}: {e}"))?;
+        let src = extract(&worker.output)?;
+        if src.len() != stride {
+            return Err(format!(
+                "trajectory {i}: expected {stride} values, got {}",
+                src.len()
+            ));
+        }
+        row.copy_from_slice(src);
+        Ok(stats)
+    };
+    let stats = if !parallel || threads == Some(1) {
+        let mut worker = make_worker();
+        values
+            .chunks_mut(stride)
+            .enumerate()
+            .map(|entry| fill(&mut worker, entry))
+            .collect::<Result<Vec<_>, String>>()?
+    } else {
+        let mut compute = || {
+            values
+                .par_chunks_mut(stride)
+                .enumerate()
+                .map_init(&make_worker, fill)
+                .collect::<Result<Vec<_>, String>>()
+        };
+        if let Some(n) = threads {
+            cached_thread_pool(n)?.install(compute)?
+        } else {
+            compute()?
+        }
+    };
+    Ok(aggregate_stats(stats))
+}
+
 fn aggregate_stats(stats: impl IntoIterator<Item = OdeStats>) -> OdeStats {
     let mut total = OdeStats::default();
     for stats in stats {
         total.accepted_steps += stats.accepted_steps;
         total.rejected_steps += stats.rejected_steps;
         total.rhs_calls += stats.rhs_calls;
+        total.reduced_trajectories += stats.reduced_trajectories;
         if stats.event_triggered {
             total.event_triggered = true;
         }
@@ -556,6 +747,7 @@ fn copy_complex_output(
 }
 
 struct GridWorker<'a> {
+    workspace: AdaptiveWorkspace,
     rhs: LindbladRhs<'a>,
     output: ConcreteOutput,
     output_spec: &'a OutputSpec,
@@ -596,6 +788,7 @@ impl<'a> GridWorker<'a> {
         Self {
             rhs: LindbladRhs::new_with_rhs_options(plan, execution_mode, rhs_options)
                 .with_stop_event(stop_event),
+            workspace: AdaptiveWorkspace::default(),
             output: output_spec.create(capacity),
             output_spec,
             capacity,
@@ -622,16 +815,22 @@ impl<'a> GridWorker<'a> {
         solver: OdeSolver,
         parameter_slot_indices: &[usize],
         parameter_values: Option<&[Complex64]>,
-    ) -> Result<(OdeOutputResult, OdeStats), String> {
+    ) -> Result<OdeStats, String> {
         if let Some(values) = parameter_values {
             self.rhs
                 .set_scalar_parameter_overrides(parameter_slot_indices, values)?;
         }
         self.output.reset();
-        let stats = self
-            .output
-            .solve(&mut self.rhs, y0, t0, t1, options, solver)?;
-        Ok((self.take_result(), stats))
+        let stats = self.output.solve(
+            &mut self.rhs,
+            y0,
+            t0,
+            t1,
+            options,
+            solver,
+            &mut self.workspace,
+        )?;
+        Ok(stats)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -660,9 +859,15 @@ impl<'a> GridWorker<'a> {
         self.rhs
             .set_scalar_parameter_overrides(parameter_slot_indices, &self.param_values)?;
         self.output.reset();
-        let stats = self
-            .output
-            .solve(&mut self.rhs, y0, t0, t1, options, solver)?;
+        let stats = self.output.solve(
+            &mut self.rhs,
+            y0,
+            t0,
+            t1,
+            options,
+            solver,
+            &mut self.workspace,
+        )?;
         Ok((self.take_result(), stats))
     }
 }
@@ -1121,6 +1326,7 @@ pub fn solve_grid_ode(
         total_stats.accepted_steps += stats.accepted_steps;
         total_stats.rejected_steps += stats.rejected_steps;
         total_stats.rhs_calls += stats.rhs_calls;
+        total_stats.reduced_trajectories += stats.reduced_trajectories;
         if stats.event_triggered {
             total_stats.event_triggered = true;
         }

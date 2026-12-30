@@ -8,6 +8,8 @@ their model, time interval and requested density/observable accuracy.
 from __future__ import annotations
 
 import hashlib
+import pickle
+import threading
 import time
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -18,7 +20,7 @@ import numpy as np
 
 from .integral_output import FULL_AND_INTEGRAL_OUTPUT, INTEGRAL_OUTPUTS, INTEGRAL_RATE_OUTPUTS
 
-__all__ = ["CudaSolverOptions"]
+__all__ = ["CudaLindbladSession", "CudaSolverOptions"]
 
 TS_C = (0.0, 0.161, 0.327, 0.9, 0.9800255409045097, 1.0, 1.0)
 TS_A = (
@@ -101,6 +103,13 @@ class CudaSolverOptions:
     ``specialized_block_size=None`` uses 128 threads for full chunks and 64 for
     partial chunks; an explicit value overrides this specialized-path choice.
     Generic kernels continue to use ``block_size``.
+
+    ``coupling_precision="single"`` evaluates the off-diagonal commutator
+    products of the coherences in FP32, which consumer GPUs run much faster than
+    FP64. The state, population products, diagonal energies, decay and
+    Runge-Kutta sums stay in FP64, so the trace is conserved as usual. Results
+    carry rounding errors that depend on the system and the flight length:
+    compare one representative run with the default ``"double"``.
     """
 
     batch_size: int = 512
@@ -119,12 +128,15 @@ class CudaSolverOptions:
     hamiltonian_sharing: str = "auto"
     rhs_specialization: str = "auto"
     specialized_block_size: int | None = None
+    coupling_precision: str = "double"
 
     def __post_init__(self) -> None:
         for name in ("coefficient_sharing", "hamiltonian_sharing", "rhs_specialization"):
             choices = {"auto", "off"} if name == "coefficient_sharing" else {"auto", "off", "on"}
             if not isinstance(getattr(self, name), str) or getattr(self, name) not in choices:
                 raise ValueError(f"CUDA {name} must be one of {sorted(choices)}")
+        if self.coupling_precision not in ("double", "single"):
+            raise ValueError("CUDA coupling_precision must be 'double' or 'single'")
         if not isinstance(self.density_reduction, bool):
             raise ValueError("CUDA density_reduction must be a bool")
         for name in [
@@ -203,6 +215,12 @@ def _basis(prepared: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarra
     bases = np.asarray(bases)
     if not np.isfinite(bases).all():
         raise ValueError("CUDA Hamiltonian basis contains nonfinite values")
+    # Energies near 1e12 rad/s leave imaginary rounding residue on the diagonal,
+    # far above the kernel's absolute reality check. Remove only that residue.
+    levels = np.arange(n)
+    energies = bases[:, levels, levels]
+    limit = 8 * np.finfo(float).eps * np.abs(energies.real).max(axis=1, keepdims=True)
+    bases[:, levels, levels] = np.where(np.abs(energies.imag) <= limit, energies.real, energies)
     support = np.any(bases != 0, axis=0)
     support |= support.T
     np.fill_diagonal(support, False)
@@ -280,6 +298,132 @@ def _stage_source() -> str:
     return "\n".join(result)
 
 
+class CudaLindbladSession:
+    """Own reusable CUDA ODE buffers and captured graphs for one prepared plan.
+
+    Pass the session as ``cuda_session=`` to successive CUDA ODE solves. Use a
+    context manager or call close() to release references. One full chunk and
+    one partial chunk can be resident. Calls on a session must be sequential.
+    Changing parameters, initial states, sampling or solver options is allowed.
+    Prepare a new problem and session for changes to the model itself.
+    """
+
+    def __init__(self, prepared: Any):
+        from ._cuda_lowering import ScalarCompiler
+
+        self.prepared = prepared
+        self._model = _basis(prepared)
+        self._compiler = ScalarCompiler(
+            prepared.parameter_graph,
+            [c["expression"] for c in prepared.hamiltonian_plan["coefficients"]],
+        )
+        self._snapshot = self._model_snapshot()
+        self._lock = threading.Lock()
+        self._closed = False
+        self._workspaces: dict[bool, tuple[tuple, _Integrator]] = {}
+
+    def _model_snapshot(self) -> bytes:
+        p = self.prepared
+        return pickle.dumps(
+            (
+                p.layout.n,
+                p.parameter_graph,
+                p.hamiltonian_plan,
+                p.source_decay_rates,
+                p.incoming_transfers_by_target,
+            ),
+            protocol=5,
+        )
+
+    def __enter__(self) -> CudaLindbladSession:
+        if self._closed:
+            raise RuntimeError("CUDA session is closed")
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Release the session's graphs and buffers without clearing CuPy's pool."""
+        with self._lock:
+            self._workspaces.clear()
+            self._closed = True
+
+    def _solve(self, prepared: Any, *args: Any, **kwargs: Any) -> Any:
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("CUDA session is already in use")
+        try:
+            if self._closed:
+                raise RuntimeError("CUDA session is closed")
+            if prepared is not self.prepared or self._model_snapshot() != self._snapshot:
+                raise ValueError("cuda_session requires the same unchanged prepared problem")
+            try:
+                return _solve_cuda_batch_impl(prepared, *args, session=self, **kwargs)
+            except BaseException:
+                # Never replay a graph after a failed initialization or device error.
+                self._workspaces.clear()
+                raise
+        finally:
+            self._lock.release()
+
+    def _integrator(
+        self,
+        cp: Any,
+        packed: np.ndarray,
+        parameters: np.ndarray,
+        varied: np.ndarray,
+        grid: np.ndarray,
+        resets: np.ndarray,
+        options: CudaSolverOptions,
+        solver: str,
+        weights: np.ndarray,
+        integral: bool,
+        span: tuple,
+    ) -> tuple[_Integrator, bool]:
+        # Graph pointers and launch dimensions are fixed. Coefficient lowering
+        # also depends on which slots vary *within this chunk*, independently
+        # of the full-batch coefficient mask.
+        partial = len(packed) != options.batch_size
+        key = (
+            solver,
+            len(packed),
+            len(grid),
+            integral,
+            replace(options, density_saveat=(), step_schedule=(), discontinuities=None),
+            varied.tobytes(),
+            np.any(parameters != parameters[0], axis=0).tobytes(),
+            bool(np.any(parameters.imag)),
+        )
+        entry = self._workspaces.get(partial)
+        if entry is not None and entry[0] == key:
+            g = entry[1]
+            if g.restart(packed, parameters, grid, resets, weights, span):
+                return g, True
+            del g
+        self._workspaces.pop(partial, None)
+        # Drop old device references before allocating a replacement.
+        entry = None
+        g = _Integrator(
+            cp,
+            self.prepared,
+            self._compiler,
+            packed,
+            parameters,
+            varied,
+            self._model,
+            grid,
+            resets,
+            options,
+            solver,
+            weights,
+            integral,
+            span,
+        )
+        g._packed_snapshot = packed.copy()
+        self._workspaces[partial] = key, g
+        return g, False
+
+
 class _Integrator:
     def __init__(
         self,
@@ -298,7 +442,14 @@ class _Integrator:
         integral: bool,
         span: tuple,
     ):
-        from ._cuda_kernels import COMPONENT_KERNELS, HEADER, KERNELS, tile_kernel
+        from ._cuda_kernels import (
+            COMPONENT_KERNELS,
+            HEADER,
+            KERNELS,
+            SINGLE_HEADER,
+            single_couplings,
+            tile_kernel,
+        )
         from ._density_support import reachable_upper
 
         self.cp, self.options, self.solver = cp, options, solver
@@ -361,24 +512,27 @@ class _Integrator:
             self.E, self.HB = offdiag.shape[1], 1
         self.precompute = program.precompute
         functions, coefficients = program.functions, program.kernels
+        self.single = options.coupling_precision == "single"
+        convert = single_couplings if self.single else str
         source = (
             prefix
             + HEADER
+            + (SINGLE_HEADER if self.single else "")
             + "\n".join(compiler.helpers)
             + functions
             + coefficients
-            + KERNELS
+            + convert(KERNELS)
             + (
                 f"\n#define SINGLE_H_COMPONENT {int(len(program.amplitudes) == 1 and not len(program.remainder_edges))}\n"
                 f"#define HYBRID_H_COMPONENTS {int(bool(len(program.remainder_edges)))}\n"
-                + COMPONENT_KERNELS
+                + convert(COMPONENT_KERNELS)
                 if self.components
                 else ""
             )
             + _stage_source()
         )
         if self.tile:
-            source += tile_kernel(self.n, self.tile)
+            source += convert(tile_kernel(self.n, self.tile))
         module = cp.RawModule(code=source, options=("--std=c++17",))
         names = [
             "set_limit",
@@ -399,6 +553,8 @@ class _Integrator:
         ] + [f"stage_{i}" for i in range(1, 7)]
         if self.tile:
             names.append("product_tile")
+        if self.single:
+            names.append("to_single")
         if self.components:
             names.extend(("build_components", "build_remainder", "component_rhs"))
         self.kernels = {name: module.get_function(name) for name in names}
@@ -423,6 +579,11 @@ class _Integrator:
         self.hcols = cp.asarray(positions[1])
         self.hr = cp.empty(program.h_storage if self.components else (self.E, self.HB))
         self.hi = cp.empty_like(self.hr)
+        if self.single:
+            self.y_single = cp.empty(2 * self.P, cp.float32)
+            self.hr_single = cp.empty(self.hr.size, cp.float32)
+            self.hi_single = cp.empty(self.hr.size, cp.float32)
+            self.amplitudes_single = self.amplitudes.astype(cp.float32)
         self.diag = cp.empty((self.n, self.B))
         self.rates = cp.asarray(prepared.source_decay_rates)
         tp, tc, tr = [0], [], []
@@ -450,17 +611,10 @@ class _Integrator:
             cp.asarray(public_pk, dtype=np.int32),
             cp.asarray(public_im, dtype=np.int32),
         )
-        host = np.zeros(self.D, float)
-        real = host[: self.P].reshape(-1, self.B)
-        imag = host[self.P : 2 * self.P].reshape(-1, self.B)
-        # Vectorized conversion from public packed coordinates, without full
-        # complex reconstruction on either device.
-        pp = np.asarray(public_pk)
-        pi = np.asarray(public_im, dtype=bool)
-        re_keep, im_keep = (~pi) & (pp >= 0), pi & (pp >= 0)
-        real[pp[re_keep]] = packed[:, re_keep].T
-        imag[pp[im_keep]] = packed[:, im_keep].T
-        self.initial = cp.asarray(host)
+        self._packed_indices = public_pk
+        self._packed_imag = np.asarray(public_im, dtype=bool)
+        self._packed_snapshot: np.ndarray | None = None
+        self.initial = cp.asarray(self._initial_host(packed))
         self.y = self.initial.copy()
         self.weights = cp.asarray(weights)
         if solver == "fixed_ck54":
@@ -473,7 +627,59 @@ class _Integrator:
         if options.rhs != "direct":
             self.ar = cp.empty((self.n * self.n, self.B))
             self.ai = cp.empty_like(self.ar)
-        if program.static:
+        self._initialize_coefficients()
+        self._capture(span)
+
+    def _initial_host(self, packed: np.ndarray) -> np.ndarray:
+        host = np.zeros(self.D, float)
+        real = host[: self.P].reshape(-1, self.B)
+        imag = host[self.P : 2 * self.P].reshape(-1, self.B)
+        # Vectorized conversion from public packed coordinates, without full
+        # complex reconstruction on either device.
+        pp = self._packed_indices
+        pi = self._packed_imag
+        re_keep, im_keep = (~pi) & (pp >= 0), pi & (pp >= 0)
+        real[pp[re_keep]] = packed[:, re_keep].T
+        imag[pp[im_keep]] = packed[:, im_keep].T
+        return host
+
+    def restart(
+        self,
+        packed: np.ndarray,
+        parameters: np.ndarray,
+        grid: np.ndarray,
+        resets: np.ndarray,
+        weights: np.ndarray,
+        span: tuple,
+    ) -> bool:
+        """Refresh data in place. Captured graphs reference the original allocations."""
+        if not np.array_equal(self._packed_snapshot, packed):
+            if self.options.density_reduction:
+                # The generated remapping depends on reachable initial support.
+                return False
+            self.initial.set(self._initial_host(packed))
+            self._packed_snapshot = packed.copy()
+        if self.components:
+            amplitudes = self.program.updated_amplitudes(parameters)
+            if amplitudes is None:
+                return False
+            self.amplitudes.set(amplitudes)
+            if self.single:
+                self.amplitudes_single.set(np.asarray(amplitudes, dtype=np.float32))
+        self.cp.copyto(self.y, self.initial)
+        self.params.set(np.ascontiguousarray(parameters.T))
+        self.weights.set(weights)
+        if not np.array_equal(grid, self.grid_host):
+            self.grid.set(grid)
+            self.grid_host = grid
+        self.resets.set(resets)
+        self.clock.set(np.array([span[0], 0.0, 0.0, 0.0, 0.0, 0.0]))
+        self.error.fill(0)
+        self._initialize_coefficients()
+        return True
+
+    def _initialize_coefficients(self) -> None:
+        if self.program.static:
             self.launch(
                 "initialize_static",
                 (self.params, self.static_values, np.int32(self.B), self.error),
@@ -493,7 +699,6 @@ class _Integrator:
                 ),
                 self.steps * 7,
             )
-        self._capture(span)
 
     def launch(self, name: str, args: tuple, count: int) -> None:
         if self._reuse_diagonal and name == "build_diag" and self._rhs_stage > 1:
@@ -618,6 +823,13 @@ class _Integrator:
             ),
             self.n * self.B,
         )
+        couplings = (y, self.hr, self.hi)
+        copies: tuple = ()
+        if self.single:
+            copies = couplings = (self.y_single, self.hr_single, self.hi_single)
+            for source, target in zip((y, self.hr, self.hi), copies, strict=True):
+                size = len(target)
+                self.launch("to_single", (source, target, np.int64(size), self.clock, s), size)
         tail = (self.diag, self.rates, self.tp, self.tc, self.tr, self.rows, self.cols, B, n)
         if self.components:
             self.launch(
@@ -635,29 +847,31 @@ class _Integrator:
                     *tail,
                     self.clock,
                     s,
+                    *copies,
+                    *((self.amplitudes_single,) if self.single else ()),
                 ),
                 self.P,
             )
         elif self.options.rhs == "direct":
             self.launch(
                 "direct_rhs",
-                (y, out, self.ptr, self.col, self.hr, self.hi, *tail, HB, self.clock, s),
+                (y, out, self.ptr, self.col, self.hr, self.hi, *tail, HB, self.clock, s, *copies),
                 self.P,
             )
         else:
             args = (
-                y,
+                couplings[0],
                 self.ar,
                 self.ai,
                 self.ptr,
                 self.col,
-                self.hr,
-                self.hi,
+                *couplings[1:],
                 B,
                 n,
                 HB,
                 self.clock,
                 s,
+                *((y, self.hr, self.hi) if self.single else ()),
             )
             if self.tile:
                 self.kernels["product_tile"](
@@ -756,7 +970,7 @@ class _Integrator:
                 raise ValueError("CUDA RHS specialization exceeds the generated-code budget")
             return
         start = time.perf_counter()
-        source = component_source(self, TS_A)
+        source = component_source(self, TS_A, self.single)
         if len(source.encode()) > 1_000_000:
             self._specialization = {"kernel": "generic", "reason": "code_size_limit"}
             if mode == "on":
@@ -861,6 +1075,34 @@ def _solve_cuda_batch(
     rho0_batch: Any,
     t_span: Any,
     *,
+    cuda_session: CudaLindbladSession | None = None,
+    **kwargs: Any,
+) -> Any:
+    if cuda_session is None:
+        return _solve_cuda_batch_impl(prepared, rho0_batch, t_span, **kwargs)
+    if not isinstance(cuda_session, CudaLindbladSession):
+        raise TypeError("cuda_session must be a CudaLindbladSession")
+    return cuda_session._solve(prepared, rho0_batch, t_span, **kwargs)
+
+
+@dataclass(frozen=True)
+class _GridInputs:
+    packed: np.ndarray
+    points: int
+
+    def __len__(self) -> int:
+        return len(self.packed) * self.points
+
+    def chunk(self, lo: int, hi: int) -> np.ndarray:
+        # A chunk may start or end in the middle of a parameter point.
+        return self.packed[np.arange(lo, hi) % len(self.packed)]
+
+
+def _solve_cuda_batch_impl(
+    prepared: Any,
+    rho0_batch: Any,
+    t_span: Any,
+    *,
     solver: str,
     dt: float,
     parameter_batch: Any = None,
@@ -880,6 +1122,7 @@ def _solve_cuda_batch(
     cuda_options: CudaSolverOptions | None = None,
     execution_mode: str = "expanded_sparse",
     dense_output: bool = True,
+    session: CudaLindbladSession | None = None,
     **unused: Any,
 ) -> Any:
     from ._cuda_lowering import ScalarCompiler
@@ -914,8 +1157,13 @@ def _solve_cuda_batch(
         raise ValueError("CUDA dt must be finite and positive")
     if isinstance(maxiters, bool) or not isinstance(maxiters, Integral) or maxiters < 1:
         raise ValueError("maxiters must be a positive integer")
-    model = _basis(prepared)
-    packed = _packed_initial_states(prepared, rho0_batch)
+    model = _basis(prepared) if session is None else session._model
+    initial = (
+        rho0_batch
+        if isinstance(rho0_batch, _GridInputs)
+        else _packed_initial_states(prepared, rho0_batch)
+    )
+    count = len(initial)
     if output_when not in {"saveat", "final"}:
         raise ValueError("CUDA output_when must be saveat or final")
     times = _sample_times(span, saveat, save_start, output_when)
@@ -962,13 +1210,13 @@ def _solve_cuda_batch(
     base = np.array(
         [complex(p["re"], p["im"]) if p["kind"] == "scalar" else 0 for p in graph["base_values"]]
     )
-    parameters = np.broadcast_to(base, (len(packed), len(base))).copy()
+    parameters = np.broadcast_to(base, (count, len(base))).copy()
     param_values = None
     if parameter_batch is not None:
         if parameter_slots is None:
             raise ValueError("parameter_slots are required with parameter_batch")
         param_values = np.asarray(parameter_batch, complex)
-        if param_values.shape != (len(packed), len(slots)) or not np.isfinite(param_values).all():
+        if param_values.shape != (count, len(slots)) or not np.isfinite(param_values).all():
             raise ValueError(
                 "parameter_batch must be finite with shape (trajectories, parameter_slots)"
             )
@@ -979,8 +1227,12 @@ def _solve_cuda_batch(
         raise ValueError("parameter_slots were provided without parameter_batch")
     if not np.isfinite(parameters).all():
         raise ValueError("CUDA base parameters must be finite")
-    compiler = ScalarCompiler(
-        graph, [c["expression"] for c in prepared.hamiltonian_plan["coefficients"]]
+    compiler = (
+        session._compiler
+        if session is not None
+        else ScalarCompiler(
+            graph, [c["expression"] for c in prepared.hamiltonian_plan["coefficients"]]
+        )
     )
     varying = {k for k in slots if np.any(parameters[:, k] != parameters[0, k])}
     varied = np.array([bool(c.dependencies & varying) for c in compiler.coefficients])
@@ -990,30 +1242,49 @@ def _solve_cuda_batch(
     cp = _cupy()
     if options.device_id >= cp.cuda.runtime.getDeviceCount():
         raise ValueError("CUDA device_id is unavailable")
-    values = np.empty((len(packed), len(times), width), float)
-    densities = np.empty((len(packed), len(density_times), n * n), float)
+    values = np.empty((count, len(times), width), float)
+    densities = np.empty((count, len(density_times), n * n), float)
     start = time.perf_counter()
     stats = []
     with cp.cuda.Device(options.device_id):
-        for lo in range(0, len(packed), options.batch_size):
-            hi = min(lo + options.batch_size, len(packed))
-            setup = time.perf_counter()
-            g = _Integrator(
-                cp,
-                prepared,
-                compiler,
-                packed[lo:hi],
-                parameters[lo:hi],
-                varied,
-                model,
-                grid,
-                resets,
-                options,
-                solver,
-                weights,
-                mode in {3, 5},
-                span,
+        for lo in range(0, count, options.batch_size):
+            hi = min(lo + options.batch_size, count)
+            initial_chunk = (
+                initial.chunk(lo, hi) if isinstance(initial, _GridInputs) else initial[lo:hi]
             )
+            setup = time.perf_counter()
+            reused = False
+            if session is None:
+                g = _Integrator(
+                    cp,
+                    prepared,
+                    compiler,
+                    initial_chunk,
+                    parameters[lo:hi],
+                    varied,
+                    model,
+                    grid,
+                    resets,
+                    options,
+                    solver,
+                    weights,
+                    mode in {3, 5},
+                    span,
+                )
+            else:
+                g, reused = session._integrator(
+                    cp,
+                    initial_chunk,
+                    parameters[lo:hi],
+                    varied,
+                    grid,
+                    resets,
+                    options,
+                    solver,
+                    weights,
+                    mode in {3, 5},
+                    span,
+                )
             si = cp.asarray([i for i, j in indices], dtype=np.int32)
             sj = cp.asarray([j for i, j in indices], dtype=np.int32)
             # Separate bounded staging buffers for each requested output family.
@@ -1086,12 +1357,14 @@ def _solve_cuda_batch(
             stats.append(
                 dict(
                     trajectories=g.B,
+                    workspace_reused=reused,
                     steps_per_trajectory=int(clock[4]),
                     rhs_calls=int(clock[5]) * g.B,
                     shared_offdiagonal_hamiltonian=g.HB == 1 and not len(g.program.remainder_edges),
                     precomputed_waveforms=g.precompute,
                     tile_size=g.tile,
                     rhs_specialization=dict(g._specialization),
+                    coupling_precision=options.coupling_precision,
                     diagonal_stage_reuse=g._reuse_diagonal,
                     block_size=g.options.block_size,
                     density_reduction=options.density_reduction,
@@ -1122,6 +1395,9 @@ def _solve_cuda_batch(
         error_control=False,
         density_reduction=options.density_reduction,
     )
+    if session is not None:
+        meta["cuda_workspace_hits"] = sum(item["workspace_reused"] for item in stats)
+        meta["cuda_workspace_builds"] = len(stats) - meta["cuda_workspace_hits"]
     if len(density_times):
         meta.update(density_times=density_times, density_values=densities)
     return LindbladBatchResult(
@@ -1129,7 +1405,7 @@ def _solve_cuda_batch(
         values,
         output,
         None if output_indices is None else indices,
-        len(packed),
+        count,
         _parameter_slot_names(parameter_slots),
         param_values,
         dict(
@@ -1138,7 +1414,7 @@ def _solve_cuda_batch(
             fixed_step=True,
             error_control=False,
             steps_per_trajectory=len(grid),
-            accepted_steps=len(grid) * len(packed),
+            accepted_steps=len(grid) * count,
             rejected_steps=0,
             rhs_calls=sum(s["rhs_calls"] for s in stats),
             function_evaluations=sum(s["rhs_calls"] for s in stats),
@@ -1170,7 +1446,7 @@ def _cuda_grid_scan(prepared: Any, rho0: Any, t_span: Any, scan: Any, kwargs: di
     parameters = np.stack([m.ravel() for m in mesh], axis=1)
     result = solve_lindblad_batch(
         prepared,
-        np.tile(packed, (len(parameters), 1)),
+        _GridInputs(packed, len(parameters)),
         t_span,
         parameter_slots=list(scan),
         parameter_batch=np.repeat(parameters, len(packed), axis=0),

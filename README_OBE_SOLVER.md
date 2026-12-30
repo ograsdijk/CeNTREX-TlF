@@ -505,8 +505,11 @@ rho_exit = prepared.layout.unpack(exit_density[0])
 `pack_batch` accepts `(..., n_states, n_states)` matrices and returns an owned
 real array with shape `(..., n_states**2)`, preserving complex upper-triangle
 entries. It is a snapshot: regenerate it when the initial states change. Matrix
-batch packing is vectorized automatically, and CUDA grids pack distinct initial
-matrices once before expanding them over parameter points. Explicit prepacking
+batch packing is vectorized automatically. Dense grids reuse the batch across
+parameter points and scatter duplicate points back into grid order. CUDA ODE
+grids pack the initial matrices once and expand only the current GPU chunk,
+including when a chunk splits the initial states for a parameter point.
+Parameter and output arrays still scale with the total grid size. Explicit prepacking
 also avoids conversion work across separate solver calls. The same packed batch
 input works with the CPU batch and dense solvers. Like scalar `layout.pack`,
 `pack_batch` reads the upper triangle; callers must supply Hermitian densities.
@@ -542,6 +545,35 @@ entries, weighted/photon rates and integrals, and `full_and_integral`.
 Integrals use the same Runge-Kutta stages. `density_saveat` saves additional full
 density snapshots in result metadata independently of the main output grid.
 Single-solve results also expose this metadata. Returned arrays are on the CPU.
+
+For repeated CUDA ODE calls on the same prepared model, pass a
+`CudaLindbladSession` to keep device buffers and captured graphs alive.
+The first call allocates the workspace. Later calls can change initial
+states, parameter values, time grids, output projections and integral weights.
+
+```python
+with lindblad.CudaLindbladSession(prepared) as session:
+    for rows in parameter_batches:
+        result = lindblad.parameter_scan(
+            prepared, rho0, t_span,
+            parameter_slots=slots, parameter_batch=rows,
+            evolution_device="cuda", solver="fixed_ck54", dt=dt,
+            cuda_session=session,
+        )
+        print(result.metadata["cuda_workspace_hits"],
+              result.metadata["cuda_workspace_builds"])
+```
+
+Use the same argument with `solve_lindblad`, `solve_lindblad_batch`,
+`initial_condition_scan` or `grid_scan`. Use one session per concurrent
+caller and keep the prepared model unchanged. Each session holds up to one
+full and one partial chunk workspace. Incompatible solver, layout, sharing
+or step-count changes trigger fresh captures. With density reduction,
+changing initial states also triggers a rebuild. The counters above are
+per call and include reuse between chunks. With `collect_stats=True`,
+each chunk reports `workspace_reused`. Exiting the context or calling
+`close()` releases session references. CuPy may keep freed memory in its
+allocator pool. Without a session each chunk uses a fresh integrator.
 
 Affine square waves, on/off gates, sawtooth resets and alternating-sign switches
 are clipped automatically, including scanned frequencies/phases. Discontinuous
@@ -622,8 +654,46 @@ With `collect_stats=True`, chunk statistics include `coefficient_sharing`,
 describes the additional component kernel; an already-shared complete H is still
 identified by `shared_offdiagonal_hamiltonian=True` and `already_shared`.
 
+For cross-system evidence and workload-specific method guidance, see [the benchmark method-selection guide](benchmarks/METHOD_SELECTION_GUIDE.md). The comparison matrix and result schema are in [METHOD_SELECTION_MATRIX.json](benchmarks/METHOD_SELECTION_MATRIX.json) and [METHOD_SELECTION_RESULTS.schema.json](benchmarks/METHOD_SELECTION_RESULTS.schema.json).
+
 Integration measurements and limitations are recorded in
 `benchmarks/spb_cu1_gpu_results/integrated_sharing/REPORT.md`.
+
+### Single-precision couplings on CUDA
+
+`CudaSolverOptions(coupling_precision="single")` evaluates the off-diagonal
+Hamiltonian products of the coherences in FP32. The density matrix, population
+products, diagonal energies, decay and Runge-Kutta sums stay in FP64, so the
+trace is conserved to the same accuracy as before. The default is `"double"`.
+It works with both CUDA ODE solvers, all RHS paths, sessions and the
+specialized kernel.
+
+512 trajectories, fixed Tsit5, 1 ns steps, RTX 5070 Ti. Speedups are medians of
+three or four paired runs with setup time subtracted. Differences are the
+largest over all density-matrix entries, at the end of a 0.5 to 2 us window.
+
+| System | Levels | With `density_reduction=True` | Default options | Difference from double |
+|---|---:|---:|---:|---:|
+| R(0) | 10 | 0.82 | 0.76 | 1.5e-8 |
+| Q(1) | 17 | 0.83 | 0.84 | 5.1e-9 |
+| CU1 | 26 | 1.38 | 1.53 | 1.3e-8 |
+| P(2) | 29 | 1.20 | 1.08 | 2.0e-9 |
+| R(2) | 38 | 1.49 | 1.29 | 1.4e-8 |
+| R(3) F1'=7/2 F'=4 | 49 | 2.47 | 1.61 | 2.8e-8 |
+| R(3) F1'=9/2 F'=4 | 49 | 1.94 | 1.15 | 4.6e-8 |
+| Rotational cooling | 70 | 2.32 | 1.74 | 1.0e-7 |
+
+State cleanup 1 (26 levels, 2 ns steps, specialized kernel) ran 1.90x faster at
+1,024 trajectories and 1.71x at 548. Over its full flight and dark period the
+populations changed by 1.7e-8, against 1.3e-5 from the 2 ns step itself.
+
+Longer runs, 64 trajectories and 1 ns steps: 1.9e-7 for rotational cooling over 20 us,
+5.0e-9 for P(2) and 1.2e-8 for R(2) over 108.7 us, and 5.4e-8 for R(3) F1'=7/2 over 40 us.
+
+Use it for systems with about 26 levels or more. Smaller ones are slower,
+because making the FP32 copies costs more than it saves. Rounding errors depend
+on the system, the drive and the flight length, so compare one representative
+run with `"double"` first. Chunk statistics report `coupling_precision`.
 
 ### Specialized FP64 CUDA Tsit5 kernels
 
@@ -659,7 +729,7 @@ complex term count, compilation/setup time and CUDA kernel attributes),
 The promoted improvements are the specialized FP64 FMA commutator/decay,
 stage fusion, invariant-diagonal reuse and measured launch settings. Density
 packing, Hamiltonian-envelope factoring, polarization-specific sparsity,
-precision and numerical steps are unchanged. CPU kernels are unaffected.
+default precision and numerical steps are unchanged. CPU kernels are unaffected.
 The prior prototype passed full-flight/dark-tail density checks within
 3.6e-15 and saved about 30% additional runtime against the already specialized
 non-FMA prototype on cleanup-1. These are workload-specific benchmark results,
@@ -925,6 +995,106 @@ batch = solve_lindblad_batch(
 final_populations = batch.values  # shape: (n_trajectories, n_states)
 ```
 
+### Optional SIMD across initial states
+
+For a common Hamiltonian, `solve_lindblad_batch` and `initial_condition_scan`
+accept `simd_lanes=1` (default, independent stepping), `2`, `4`, `8` or `"auto"`.
+For example, to run 32 initial states as eight groups of four, use
+
+```python
+batch = solve_lindblad_batch(
+    prepared, rho0_batch, (0.0, 200e-6),
+    solver="dopri5", parallel=True, threads=8, simd_lanes=4,
+    output="populations", output_when="final",
+)
+```
+
+Leave `execution_mode` at its default. Grouping requires the structured CPU
+mode, a plan resolving to `avx2_fma`, and `dopri5` or `tsit5`. It supports
+the usual batch outputs, including selected coherences and integrals.
+Stop events are unsupported. There is no per-system compilation.
+
+Each worker integrates one group at a time. A group shares a step size based
+on the largest normalized RMS error among its members. Expect numerical
+differences within solver accuracy as group membership changes. Group similar
+trajectories together when practical. A partial last group repeats its final
+state internally and returns only the requested rows, in input order.
+`result.metadata` records `simd_lanes` and `simd_groups` for grouped solves.
+Step and RHS counters count group operations once per group.
+
+Detuning scans can be grouped too, through `parameter_scan`, `grid_scan` or
+`parameter_batch`:
+
+```python
+result = grid_scan(
+    prepared, rho0, t_span, scan={"rabi": rabis, "detuning": detunings},
+    simd_lanes=4, density_reduction="on",
+)
+```
+
+Rows join a group when they differ only in parameters that act on the
+Hamiltonian diagonal, such as laser detunings. Rows with different Rabi rates,
+polarizations or other off-diagonal parameters go into separate groups. Within
+a group, rows are sorted by detuning so that neighbours share a step. Results
+keep the input order. A scan where no two rows can be grouped raises an error.
+
+Measured against independent stepping, with four lanes, `density_reduction="on"`
+and 1 MHz spacing, on Q(1), P(2) and R(2) with 17, 29 and 38 levels: 1.35-1.48x
+faster on one thread and 1.18-1.48x on eight threads with 128-256 rows. Errors
+against a much tighter solve were the same as for independent stepping.
+
+`simd_lanes="auto"` makes the choice for you:
+
+```python
+result = grid_scan(prepared, rho0, t_span, scan=scan, simd_lanes="auto")
+result.metadata["simd_lanes"]  # 4 if grouped, 1 if not
+```
+
+It uses four lanes with density reduction when all of these hold, and steps
+independently otherwise:
+
+- There are at least four rows and one group per thread, and groups average at
+  least three rows. A `threads` value of `None` counts every thread in the pool.
+- `density_reduction` is not `"off"`. With `"auto"`, at least half of the
+  density must be omissible, the same rule as for independent stepping.
+- Every initial state is compatible with that reduction.
+- The solve is one that supports grouping: `dopri5` or `tsit5`, the default
+  execution mode, an AVX2/FMA CPU and no stop event.
+
+In 22 timed cases on the same three systems and 1, 8 or 16 threads, the 19
+grouped ones ran 1.08-1.49x faster. The rest stayed independent. Grouped results differ from independent ones
+within solver accuracy. The default stays `simd_lanes=1`.
+
+Two settings make explicit grouping slower instead:
+
+- Leaving `density_reduction` at `"auto"`, which evolves the full density in
+  grouped solves. These systems then ran at about half the speed of independent
+  stepping.
+- Fewer than about `4 * threads` rows. With 8 rows on 8 threads, the four-lane
+  groups took 1.5-2x as long. Eight lanes gave no gain over four.
+
+To reduce the density coordinates inside each group, add
+`density_reduction="on"` to the batch call above. This works for 2, 4 or
+8 lanes. The solver shares one structural map across the batch and checks
+every input, including the partial group. A nonzero cross-block coherence
+raises an error with the zero-based trajectory index. In that case, use
+`density_reduction="off"` or the default `"auto"` for full grouped evolution.
+With `collect_stats=True`, `reduced_trajectories` counts real trajectories,
+excluding padding. Benchmark the combination on your drive. One large
+connected block leaves little work to skip.
+
+When using explicit `saveat` times, `save_start=False` removes a leading time
+equal to the start of `t_span`. A first sample 1 ns later is retained.
+
+Start with independent solves for small batches. With the precompiled CPU
+rows and eight workers, two lanes at 16 states gave little benefit. At 32
+states, four lanes improved CU1 and state cleanup by 16–19% in throughput,
+with little change on R2 and rotational cooling. See the [paired
+measurements](benchmarks/performance_investigation_042/implementation.md).
+Time your own system and check accuracy against a tighter independent solve.
+
+### Batch outputs
+
 For full-state batching, use `output="full"`. Values are packed real
 Hermitian density states in `PreparedLindbladProblem.layout` order, with shape
 `(n_trajectories, packed_len)` for `output_when="final"` and
@@ -1168,6 +1338,49 @@ effective operator grid was validated for the model.
 
 ## Performance Notes
 
+### Checking performance after a rebuild
+
+The [performance regression suite](benchmarks/performance_regression/README.md)
+compares isolated local builds on identical inputs and reports paired timing
+scatter, full density differences and optional photon traces. Start with the
+independent default for a new workload. Grouped trajectories share a timestep
+and require identical drives. A parameter grid with different detunings cannot
+use this grouping. Grouped solves require explicit `density_reduction="on"`
+to use blocks.
+
+### Adaptive CPU density reduction
+
+The Rust DOPRI5 and Tsit5 solvers use AVX2 for RK stage arithmetic and
+single-trajectory error estimation when available, with scalar tails and
+fallback. They retain the scalar summation order. This is independent of
+trajectory grouping with `simd_lanes`.
+
+`solve_lindblad`, `solve_lindblad_batch` and the scan helpers accept
+`density_reduction` on the solve call. Preparation is unchanged.
+
+| Setting | Behavior |
+|---|---|
+| `"auto"` (default) | For independent stepping, use blocks when at least half the packed coordinates can be omitted and the state is eligible. Grouped solves keep full evolution. |
+| `"off"` | Always evolve the full packed density, retaining the RK optimizations. |
+| `"on"` | Require the block algorithm even if few or no coordinates can be omitted. Reject incompatible solves or initial states. |
+
+Block evolution requires the default packed D+S+U execution mode, a resolved
+`avx2_fma` kernel, DOPRI5 or Tsit5 and no terminal event.
+Independent trajectories can run in parallel. To check dispatch, pass
+`collect_stats=True` and inspect `result.solver_stats["reduced_trajectories"]`.
+CUDA's existing `CudaSolverOptions(density_reduction=True)` is a separate option.
+
+The solver finds connected components of the union of every possible
+Hamiltonian coupling in the plan, including terms currently zero. It keeps all
+populations and coherences within each component. Structured decay transfers
+population between components without creating cross-component coherences.
+Any nonzero initial coherence between components, however small, prevents
+reduction for that trajectory. The error norm keeps the full density dimension
+in its denominator. The solver reconstructs omitted zeros at output times,
+preserving the public layout and the integral coordinate. Floating-point
+rounding can vary with block size. See the [paired timings and accuracy
+checks](benchmarks/optimization_screen_042/combined.md).
+
 ### Packed D+S+U CPU kernels
 
 `prepare_lindblad_problem(..., cpu_kernel="auto")` selects an optimized CPU
@@ -1192,9 +1405,16 @@ result = solve_lindblad(
 | `"avx512"` | AVX-512 commutator and AVX2 finalization |
 | `"avx512_fma"` | AVX-512/FMA commutator and AVX2 finalization |
 
+When the CPU kernel resolves to `avx2_fma`, the ordinary packed RHS
+dispatches to precompiled commutator rows for 10, 17, 26, 29, 38, 40, 49 and
+70 levels, and uses a dynamic row width for other sizes. Each kernel reads
+the current Hamiltonian sparsity pattern and values. There is no per-system
+compilation. This optimization applies to independently stepped trajectories.
+Grouped `simd_lanes` solves use their own interleaved kernel.
+
 Every optimized choice also fuses structured decay and writes directly into the
-solver's packed output. All density coordinates and complex coherences remain
-present. FMA changes floating-point rounding slightly. Auto deliberately never
+solver's packed output. The public output retains all requested density
+coordinates and complex coherences. FMA changes floating-point rounding slightly. Auto deliberately never
 selects AVX-512: wider vectors were beneficial for RC but slower for smaller
 systems on the benchmark CPU. Support alone does not guarantee a speedup on a
 different CPU; the original and explicit choices remain available.
