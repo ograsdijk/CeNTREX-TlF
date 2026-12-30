@@ -13,6 +13,12 @@ distribution, with an important caveat set out in [§6](#6-the-mf0-line-and-what
 
 ---
 
+> **Rerun with 0.4.3 (2026-12-30).** The notebook was rerun with the current decay rate
+> Γ = 1.0101e7 s⁻¹ (2π × 1.608 MHz), `solver="dense_eig"` and B = 1e−3 G. The best match is the
+> same grid point, E = 168 V/cm and f_Z = 0.05, with χ² = 83.0 (reduced 2.13). Line positions
+> agree to 0.0004 MHz. The notebook and the images show the rerun; the numbers in the text below
+> are from the original run with Γ = 9.8018e6 s⁻¹.
+
 ## 1. The system
 
 Two-electronic-state TlF: ground X ¹Σ⁺ (Ω=0) driven to excited B ³Π₁ (Ω=±1, Λ-doubled parity
