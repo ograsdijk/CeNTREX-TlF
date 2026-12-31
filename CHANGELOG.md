@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `reorder_evecs(..., align_phases=True)` also makes the overlap of each eigenvector with its
+  reference real and positive, for following eigenvectors through a sweep or in time. The
+  default is `False`, which leaves the phases as they are.
+
+### Fixed
+
+- `hamiltonian.matrix_to_states` makes the largest amplitude of every state real and positive.
+  For complex eigenvectors (an electric or magnetic field with x or y components) it doubled
+  the phase instead of removing it. Only the overall phase of the returned states was wrong;
+  populations, energies and eigenvectors with real amplitudes are unchanged.
+
 ## 0.4.4
 
 Faster `dense_eig` scans, OBE builds and CUDA solves. The physics and constants are unchanged.
