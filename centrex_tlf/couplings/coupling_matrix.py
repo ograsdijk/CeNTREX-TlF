@@ -50,6 +50,38 @@ __all__ = [
 ]
 
 
+def _element_polarization(pol_vec: npt.NDArray[np.complex128]) -> npt.NDArray[np.complex128]:
+    """Polarization for which `conj(<e|D.eps|g>)` of the dipole element functions is `<g|D.eps|e>`.
+
+    `ED_ME_coupled` and the functions built on it count the y component with the opposite sign.
+    For states with real amplitudes, swapping bra and ket cancels that. A static field along y
+    makes the amplitudes complex, and then the polarization has to be conjugated and its y
+    component reversed, and the element conjugated.
+    """
+    return np.conj(pol_vec) * np.array([1.0, -1.0, 1.0])
+
+
+def coupling_element(
+    ground_state: states.CoupledState,
+    excited_state: states.CoupledState,
+    pol_vec: npt.NDArray[np.complex128],
+    normalize_pol: bool = True,
+) -> complex:
+    """Element `<ground|D.eps|excited>` that drives a transition, for light `eps exp(+i omega t)`.
+
+    This is entry `[ground, excited]` of `generate_coupling_matrix`, also for states that a
+    static field along y makes complex.
+    """
+    pol_vec = np.asarray(pol_vec, dtype=np.complex128)
+    element = hamiltonian.generate_ED_ME_mixed_state(
+        excited_state,
+        ground_state,
+        pol_vec=_element_polarization(pol_vec),
+        normalize_pol=normalize_pol,
+    )
+    return complex(np.conj(element))
+
+
 def _generate_coupling_matrix_python(
     QN: Sequence[states.CoupledState],
     ground_states: Sequence[states.CoupledState],
@@ -206,6 +238,24 @@ def generate_coupling_matrix(
     if normalize_pol:
         pol_vec = pol_vec / np.linalg.norm(pol_vec)
 
+    matrix = _generate_element_matrix(
+        QN,
+        ground_states,
+        excited_states,
+        _element_polarization(np.asarray(pol_vec, dtype=np.complex128)),
+        reduced,
+    )
+    return np.conj(matrix)
+
+
+def _generate_element_matrix(
+    QN: Sequence[states.CoupledState],
+    ground_states: Sequence[states.CoupledState],
+    excited_states: Sequence[states.CoupledState],
+    pol_vec: npt.NDArray[np.complex128],
+    reduced: bool,
+) -> npt.NDArray[np.complex128]:
+    """Elements `<e|D.eps|g>` in the entries `[g, e]`, from Rust or Python."""
     ground_indices: list[int] | None = None
     excited_indices: list[int] | None = None
     if excited_states[0].largest.basis is states.Basis.CoupledP:
@@ -463,9 +513,9 @@ def select_main_states_indices_coupling(
 
     def coupling(g_idx: int, e_idx: int) -> float:
         return abs(
-            hamiltonian.generate_ED_ME_mixed_state(
-                excited_states[e_idx],
+            coupling_element(
                 ground_states[g_idx],
+                excited_states[e_idx],
                 pol_vec=pol,
                 normalize_pol=normalize_pol,
             )
@@ -676,9 +726,9 @@ def generate_coupling_field(
 
     states.check_approx_state_exact_state(ground_main_approx, ground_main)
     states.check_approx_state_exact_state(excited_main_approx, excited_main)
-    ME_main = hamiltonian.generate_ED_ME_mixed_state(
-        excited_main,
+    ME_main = coupling_element(
         ground_main,
+        excited_main,
         pol_vec=np.asarray(pol_main, dtype=np.complex128),
         normalize_pol=normalize_pol,
     )

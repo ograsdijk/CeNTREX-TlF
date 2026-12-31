@@ -78,6 +78,10 @@ def generate_ED_ME_mixed_state(
         For X state (Ω=0), the coupled basis already represents the Omega basis,
         so no transformation is needed.
 
+        The y component of the polarization is counted with the opposite sign: the value is
+        the element for `[Ex, -Ey, Ez]`. For the coupling that light drives, use
+        `couplings.generate_coupling_matrix`, which accounts for this.
+
     Example:
         >>> ME = generate_ED_ME_mixed_state(ground_state, excited_state)
         >>> coupling_strength = np.abs(ME)

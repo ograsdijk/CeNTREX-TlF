@@ -237,6 +237,13 @@ Each of these produces plausible-looking but wrong output rather than an error.
   `Ω = d_main(pol) · E_field`, and the coupling matrix is divided by `main_coupling`, so
   `Ω / main_coupling = E_field` is polarization-independent. Total optical power really is held
   fixed as polarization rotates — but recompute `main_coupling` per build; do not reuse it.
+- **The dipole element functions count y with the opposite sign.** `ED_ME_coupled`,
+  `generate_ED_ME_mixed_state` and their uncoupled versions return the element for
+  `[Ex, -Ey, Ez]`. `generate_coupling_matrix` corrects this, so use it, or
+  `couplings.coupling_matrix.coupling_element`, for anything that drives a transition. The
+  functions keep their sign because `centrex-state-prep` compensates for it. Up to 0.4.5 the
+  couplings were wrong with a static field along y and light mixing y with x or z, or elliptical
+  in a plane containing z. `tests/couplings/test_coupling_rotation.py` guards this.
 - **Selection rules are diagnostics, not gates.** Whether a transition is allowed is decided
   by the magnitude of the *mixed-state* dipole matrix element between the field-dressed main
   states, not by applying the E1 rules to their bare labels. In a field, mixing makes

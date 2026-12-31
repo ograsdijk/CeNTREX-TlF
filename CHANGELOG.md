@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Optical couplings are correct when a static electric or magnetic field has a y component, such
+  as the Earth's field. The dipole elements count the y component of the polarization with the
+  opposite sign, and the coupling builder only cancelled that for states with real amplitudes.
+  Wrong were linear light with y mixed with x or z, and elliptical or circular light in a plane
+  containing z: with x and z at a relative phase, the results were those for the opposite phase.
+  Photon numbers changed by up to 2% of the peak in the Earth's field for P(2) F1'=3/2 F'=1.
+  Light along x, y or z, linear light in the x-z plane and circular light in the x-y plane were
+  correct, and so was everything without a static field along y. Branching ratios are unchanged.
+
 ## 0.4.5
 
 Correct state phases from `matrix_to_states`, and optional phase alignment in `reorder_evecs`. The
