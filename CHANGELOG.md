@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.5
+
+Correct state phases from `matrix_to_states`, and optional phase alignment in `reorder_evecs`. The
+physics and constants are unchanged.
 
 ### Added
 

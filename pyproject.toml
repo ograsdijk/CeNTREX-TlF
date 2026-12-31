@@ -1,6 +1,6 @@
 [project]
 name = "centrex-tlf"
-version = "0.4.4"
+version = "0.4.5"
 description = ""
 authors = [
     {name = "ograsdijk", email = "o.grasdijk@gmail.com"}
