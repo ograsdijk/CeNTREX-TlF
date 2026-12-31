@@ -5,7 +5,8 @@ from typing import Sequence
 
 import numpy as np
 
-from centrex_tlf import couplings, hamiltonian, lindblad, states, transitions
+from centrex_tlf import couplings, lindblad, states, transitions
+from centrex_tlf.couplings.coupling_matrix import coupling_element
 from centrex_tlf.effective_hamiltonian._decay import _jump_rate_operator
 from centrex_tlf.effective_hamiltonian._superoperators import (
     _dissipator_superoperator,
@@ -186,9 +187,9 @@ def _operator_from_transition(
     ]
     ground_main_state = qn_coupling[ground_main_index]
     excited_main_state = qn_coupling[excited_main_index]
-    main_coupling = hamiltonian.generate_ED_ME_mixed_state(
-        excited_main_state,
+    main_coupling = coupling_element(
         ground_main_state,
+        excited_main_state,
         pol_vec=transition_selector.polarizations[0],
         normalize_pol=True,
     )
