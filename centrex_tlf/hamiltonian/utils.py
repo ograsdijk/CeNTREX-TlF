@@ -30,6 +30,8 @@ def matrix_to_states(V, QN):
     """Turn a matrix of eigenvectors into a list of state objects
     QN is in the basis the diagonal Hamiltonian H was formed from corresponding to the
     eigenvectors V.
+    The overall phase of each state is chosen so that its largest amplitude is real and
+    positive.
 
     Args:
         V (npt.NDArray[np.complex128]): array with columns corresponding to eigenvectors
@@ -54,9 +56,10 @@ def matrix_to_states(V, QN):
         # find state vector
         state_vector = V[:, i]
 
-        # ensure that largest component has positive sign
+        # choose the overall phase so that the largest component is real and positive;
+        # np.sign of a complex number is z/|z|, so it has to be conjugated
         index = np.argmax(np.abs(state_vector))
-        state_vector = state_vector * np.sign(state_vector[index])
+        state_vector = state_vector * np.conj(np.sign(state_vector[index]))
 
         # get data in correct format for initializing state object; the state
         # classes drop zero amplitudes, so only visit the others

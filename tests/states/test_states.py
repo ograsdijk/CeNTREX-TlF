@@ -121,6 +121,41 @@ def _embedded_V(block):
     return V
 
 
+def _random_unitary(rng, n):
+    return np.linalg.qr(rng.normal(size=(n, n)) + 1j * rng.normal(size=(n, n)))[0]
+
+
+def test_reorder_evecs_align_phases():
+    rng = np.random.default_rng(2)
+    V_ref = _random_unitary(rng, 6)
+    order = rng.permutation(6)
+    V_in = (V_ref * np.exp(2j * np.pi * rng.random(6)))[:, order]
+    V_before = V_in.copy()
+    E_in = order.astype(float)
+
+    E_out, V_out = states.reorder_evecs(V_in, E_in, V_ref, align_phases=True)
+    np.testing.assert_allclose(E_out, np.arange(6))
+    np.testing.assert_allclose(V_out, V_ref, atol=1e-12)
+    np.testing.assert_array_equal(V_in, V_before)
+
+    # off by default: same order, phases untouched
+    E_default, V_default = states.reorder_evecs(V_in, E_in, V_ref)
+    np.testing.assert_array_equal(E_default, E_out)
+    np.testing.assert_array_equal(V_default, V_in[:, np.argsort(order)])
+
+
+def test_reorder_evecs_align_phases_with_unmatched_and_orthogonal_vectors():
+    V_in = np.diag([1j, -1.0, 1j]).astype(complex)
+    # fewer reference vectors: the unmatched vector keeps its phase
+    _, V_out = states.reorder_evecs(V_in, np.arange(3.0), np.eye(3)[:, :2], align_phases=True)
+    np.testing.assert_allclose(V_out, np.diag([1.0, 1.0, 1j]), atol=1e-15)
+    # no overlap with the reference: no phase to align, and no NaN
+    _, V_out = states.reorder_evecs(
+        V_in[:, :1], np.zeros(1), np.eye(3)[:, 1:2], align_phases=True
+    )
+    np.testing.assert_array_equal(V_out, V_in[:, :1])
+
+
 def test_reorder_evecs_fewer_reference_vectors():
     # with fewer reference columns than eigenvectors every eigenvector must still be
     # returned, the matched ones first

@@ -48,6 +48,7 @@ def reorder_evecs(
     V_in: npt.NDArray[np.complex128],
     E_in: npt.NDArray[np.complex128],
     V_ref: npt.NDArray[np.complex128],
+    align_phases: bool = False,
 ) -> Tuple[npt.NDArray[np.complex128], npt.NDArray[np.complex128]]:
     """Reshuffle eigenvectors and eigenergies based on a reference
 
@@ -64,6 +65,10 @@ def reorder_evecs(
         V_in (np.ndarray): eigenvector matrix to be reorganized
         E_in (np.ndarray): energy vector to be reorganized
         V_ref (np.ndarray): reference eigenvector matrix
+        align_phases (bool): also choose the phase of every matched eigenvector so that
+            its overlap with the reference column is real and positive. Use it to follow
+            eigenvectors through a sweep or in time. Unmatched eigenvectors, and those
+            orthogonal to their reference, keep their phase. Defaults to False.
 
     Returns:
         (np.ndarray, np.ndarray): energy vector, eigenvector matrix
@@ -86,6 +91,14 @@ def reorder_evecs(
     # store energy and state
     E_out = E_in[index]
     V_out = V_in[:, index]
+
+    if align_phases:
+        matched = min(V_ref.shape[1], V_in.shape[1])
+        overlap = np.sum(np.conj(V_ref[:, :matched]) * V_out[:, :matched], axis=0)
+        magnitude = np.abs(overlap)
+        phase = np.ones(V_out.shape[1], dtype=overlap.dtype)
+        np.divide(overlap, magnitude, out=phase[:matched], where=magnitude > 0)
+        V_out = V_out * np.conj(phase)
 
     return E_out, V_out
 
