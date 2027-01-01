@@ -881,3 +881,36 @@ def test_native_time_chunks_match_single_samples():
     assert active * len(times) > 1_000_000  # MODE_VALUES in dense.rs
     few = grid_scan(prepared, states(4)[0], (0.0, 2.0), saveat=times[pick], **options)
     np.testing.assert_allclose(many.values[:, pick], few.values, rtol=0, atol=1e-13)
+
+
+@pytest.mark.parametrize("spacing", ["even", "uneven"])
+@pytest.mark.parametrize("output", ["populations", "weighted_integral"])
+def test_native_time_table_matches_independent_exponential(output, spacing):
+    # Even save times advance each exponential by multiplication, restarting every
+    # 32 points; 131 times cross several restarts and end between two of them.
+    prepared, H, C = model(3)
+    rho = states(3)[0]
+    times = np.linspace(0.05, 6.0, 131)
+    if spacing == "uneven":
+        times = 6.0 * np.linspace(0.05, 1.0, 131) ** 1.7
+    weights = [(1, 0.5)] if output == "weighted_integral" else None
+    kwargs = {"integral_weights": weights} if weights else {}
+    answer = grid_scan(
+        prepared,
+        None,
+        (0.0, 6.0),
+        scan={"delta": [0.8, -0.2]},
+        rho0_batch=rho[None],
+        solver="dense_eig",
+        output=output,
+        output_when="saveat",
+        saveat=times,
+        **kwargs,
+    )
+    for point, delta in enumerate([0.8, -0.2]):
+        expected = np.asarray(independent(H, C, rho, times, weights, delta=delta))
+        if weights:
+            actual = answer.values[point, :, 0]
+        else:
+            actual, expected = answer.values[point], np.einsum("tii->ti", expected).real
+        np.testing.assert_allclose(actual, expected, atol=1e-12)

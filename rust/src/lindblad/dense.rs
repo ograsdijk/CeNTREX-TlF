@@ -516,23 +516,54 @@ impl Problem<'_> {
             }
         };
         let nt = self.times.len();
-        let table = |order: usize| -> Vec<Complex64> {
-            let mut table = vec![Complex64::ZERO; m * nt];
-            for j in 0..m {
-                if wi[j] >= 0.0 {
-                    for (t, &time) in self.times.iter().enumerate() {
-                        table[t * m + j] = phi(Complex64::new(wr[j], wi[j]), time, order);
+        // One exponential per mode and time serves both integral orders.
+        // On a uniform grid it is advanced by multiplication, re-anchored often.
+        const ANCHOR: usize = 32;
+        let uniform = nt > 2 && {
+            let step = (self.times[nt - 1] - self.times[0]) / (nt - 1) as f64;
+            let tolerance = 4.0 * f64::EPSILON * self.times[nt - 1].abs();
+            self.times
+                .iter()
+                .enumerate()
+                .all(|(i, &t)| (t - self.times[0] - i as f64 * step).abs() <= tolerance)
+        };
+        let mut active_table = vec![Complex64::ZERO; m * nt];
+        let mut sink_table = vec![Complex64::ZERO; if ns > 0 { m * nt } else { 0 }];
+        for j in 0..m {
+            if wi[j] < 0.0 {
+                continue;
+            }
+            let w = Complex64::new(wr[j], wi[j]);
+            let inverse = 1.0 / w;
+            let step = if uniform {
+                (w * ((self.times[nt - 1] - self.times[0]) / (nt - 1) as f64)).exp()
+            } else {
+                Complex64::ZERO
+            };
+            let mut e = Complex64::ZERO;
+            for (t, &time) in self.times.iter().enumerate() {
+                let wt = w * time;
+                e = if uniform && t % ANCHOR != 0 {
+                    e * step
+                } else {
+                    wt.exp()
+                };
+                let at = |order: usize| {
+                    if order > 0 && wt.norm_sqr() < 1.0 {
+                        return phi(w, time, order);
                     }
+                    match order {
+                        0 => e,
+                        1 => (e - 1.0) * inverse,
+                        _ => (e - 1.0 - wt) * inverse * inverse,
+                    }
+                };
+                active_table[t * m + j] = at(self.order);
+                if ns > 0 {
+                    sink_table[t * m + j] = at(self.order + 1);
                 }
             }
-            table
-        };
-        let active_table = table(self.order);
-        let sink_table = if ns > 0 {
-            table(self.order + 1)
-        } else {
-            Vec::new()
-        };
+        }
         let fill = |modes: &mut Vec<f64>,
                     table: &[Complex64],
                     coefficients: &[f64],
