@@ -42,7 +42,11 @@ impl EffectiveLindbladWorkspace {
     }
 }
 
-fn find_interval_cached(x: f64, grid: &[f64], hint: &mut usize) -> Result<(usize, f64), String> {
+pub(super) fn find_interval_cached(
+    x: f64,
+    grid: &[f64],
+    hint: &mut usize,
+) -> Result<(usize, f64), String> {
     let n = grid.len();
     if n < 2 {
         return Ok((0, 0.0));
@@ -83,13 +87,12 @@ fn find_interval_cached(x: f64, grid: &[f64], hint: &mut usize) -> Result<(usize
     Ok((idx, w))
 }
 
-pub fn rhs_effective_lindblad(
+/// Field, Rabi rate and detuning at time `t`.
+pub(super) fn evaluate_drives(
     plan: &EffectiveLindbladPlan,
-    y: &[f64],
     t: f64,
     workspace: &mut EffectiveLindbladWorkspace,
-    dy: &mut [f64],
-) -> Result<(), String> {
+) -> Result<(f64, f64, f64), String> {
     plan.parameter_graph.evaluate_with_overrides_into(
         t,
         workspace.parameter_overrides.as_slice(),
@@ -104,9 +107,22 @@ pub fn rhs_effective_lindblad(
         RuntimeValue::Scalar(c) => Ok(c.re),
         RuntimeValue::Tuple(_) => Err(format!("{name} must be scalar")),
     };
-    let field_val = scalar_slot(plan.field_coordinate_slot, "field_coordinate")?;
-    let rabi_val = scalar_slot(plan.rabi_rate_slot, "rabi_rate")?;
-    let detuning_val = scalar_slot(plan.detuning_slot, "detuning")?;
+    Ok((
+        scalar_slot(plan.field_coordinate_slot, "field_coordinate")?,
+        scalar_slot(plan.rabi_rate_slot, "rabi_rate")?,
+        scalar_slot(plan.detuning_slot, "detuning")?,
+    ))
+}
+
+/// Unreduced right-hand side on the full split-real state. Solves use `reduced`.
+pub fn rhs_effective_lindblad(
+    plan: &EffectiveLindbladPlan,
+    y: &[f64],
+    t: f64,
+    workspace: &mut EffectiveLindbladWorkspace,
+    dy: &mut [f64],
+) -> Result<(), String> {
+    let (field_val, rabi_val, detuning_val) = evaluate_drives(plan, t, workspace)?;
 
     let (idx, _w) =
         find_interval_cached(field_val, &plan.field_grid, &mut workspace.last_interval)?;

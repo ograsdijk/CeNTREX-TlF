@@ -110,6 +110,50 @@ def test_parameter_scan_matches_single_solves() -> None:
         assert value == pytest.approx(y, rel=1e-8)
 
 
+@pytest.mark.parametrize("solver", ["dopri5", "tsit5", "dop853"])
+def test_scan_integrates_weighted_populations(solver: str) -> None:
+    plan = _synthetic_plan(_base_parameters())
+    options = dict(
+        output="photon_integral",
+        integral_weights=[(0, 3.0)],
+        solver=solver,
+        abstol=1e-12,
+        reltol=1e-10,
+        dt=1e-3,
+    )
+    rabi = np.array([1.0, 2.0])
+    result = rust_plan.grid_scan(plan, RHO0, (0.0, 1.0), scan={"Ω0": rabi}, **options)
+    exact = 3.0 * (np.exp(0.5 * rabi) - 1.0) / (0.5 * rabi)
+    np.testing.assert_allclose(result.values, exact[:, None], rtol=1e-8)
+    single = rust_plan.solve_effective_lindblad(plan, RHO0, (0.0, 1.0), **options)
+    np.testing.assert_allclose(single.rho, exact[:1], rtol=1e-8)
+
+
+def test_integral_weights_are_checked() -> None:
+    plan = _synthetic_plan(_base_parameters())
+    scan = dict(scan={"Ω0": RABI})
+    with pytest.raises(ValueError, match="requires integral_weights"):
+        rust_plan.grid_scan(plan, RHO0, (0.0, 1.0), output="photon_integral", **scan)
+    with pytest.raises(ValueError, match="only valid with integral outputs"):
+        rust_plan.grid_scan(plan, RHO0, (0.0, 1.0), integral_weights=[(0, 1.0)], **scan)
+    with pytest.raises(ValueError, match="use output_when='final'"):
+        rust_plan.grid_scan(
+            plan,
+            RHO0,
+            (0.0, 1.0),
+            output="photon_integral",
+            integral_weights=[(0, 1.0)],
+            output_when="saveat",
+            saveat=[1.0],
+            **scan,
+        )
+    # Positions in the flattened density matrix used to be accepted here.
+    with pytest.raises(ValueError, match="not a level"):
+        rust_plan.solve_effective_lindblad(
+            plan, RHO0, (0.0, 1.0), output="photon_integral", integral_weights=[(1, 1.0)]
+        )
+
+
 def _solve_single(plan) -> tuple[float, float]:
     result = rust_plan.solve_effective_lindblad(
         plan, RHO0, (0.0, 1.0), saveat=np.array([1.0]), abstol=1e-12, reltol=1e-10, dt=1e-3

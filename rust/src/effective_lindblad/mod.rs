@@ -1,5 +1,6 @@
 pub mod plan;
 pub mod python_api;
+pub mod reduced;
 pub mod rhs;
 pub mod solver;
 

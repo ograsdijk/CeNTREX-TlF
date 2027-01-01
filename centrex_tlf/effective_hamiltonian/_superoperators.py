@@ -29,15 +29,20 @@ def _dissipator_superoperator(
         raise ValueError("c_array must have shape (n_ops, n_states, n_states)")
     n_states = c_array.shape[1]
     identity = np.eye(n_states, dtype=np.complex128)
-    superoperator = np.zeros((n_states * n_states, n_states * n_states), dtype=np.complex128)
-    for c_op in c_array:
-        c_dag_c = c_op.conj().T @ c_op
-        superoperator += np.kron(c_op, c_op.conj())
-        superoperator -= 0.5 * np.kron(identity, c_dag_c.T)
-        superoperator -= 0.5 * np.kron(c_dag_c, identity)
+    # sum_k kron(C_k, C_k^*) as one matrix product over the operator index.
+    flat = np.asarray(c_array, dtype=np.complex128).reshape(-1, n_states * n_states)
+    superoperator = (
+        (flat.T @ flat.conj())
+        .reshape(n_states, n_states, n_states, n_states)
+        .transpose(0, 2, 1, 3)
+        .reshape(n_states * n_states, n_states * n_states)
+    )
+    stacked = flat.reshape(-1, n_states)
+    decay = stacked.conj().T @ stacked
     if loss_operator is not None and loss_operator.size:
-        superoperator -= 0.5 * np.kron(identity, loss_operator.T)
-        superoperator -= 0.5 * np.kron(loss_operator, identity)
+        decay = decay + loss_operator
+    superoperator -= 0.5 * np.kron(identity, decay.T)
+    superoperator -= 0.5 * np.kron(decay, identity)
     return superoperator
 
 
