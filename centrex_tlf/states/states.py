@@ -33,6 +33,15 @@ import sympy as sp
 from .utils import CGc
 
 
+@lru_cache(maxsize=4096)
+def _exact_number(value: float) -> sp.Basic:
+    """Exact form of a quantum number for labels, such as 3/2 for 1.5.
+
+    Cached because sympy parses a string for each one.
+    """
+    return sp.S(str(value), rational=True)
+
+
 def _half_int_to_int2(x: float | int | None) -> int:
     """Convert integer/half-integer quantum numbers to an exact int via 2*x.
 
@@ -329,12 +338,12 @@ class CoupledBasisState(BasisState):
         Optional[int],
         Optional[int],
     ]:
-        F = sp.S(str(self.F), rational=True)
-        mF = sp.S(str(self.mF), rational=True)
-        F1 = sp.S(str(self.F1), rational=True)
-        J = sp.S(str(self.J), rational=True)
-        I1 = sp.S(str(self.I1), rational=True)
-        I2 = sp.S(str(self.I2), rational=True)
+        F = _exact_number(self.F)
+        mF = _exact_number(self.mF)
+        F1 = _exact_number(self.F1)
+        J = _exact_number(self.J)
+        I1 = _exact_number(self.I1)
+        I2 = _exact_number(self.I2)
         P: Optional[str] = None
         if self.P is not None:
             if self.P == 1:
@@ -789,17 +798,17 @@ class UncoupledBasisState(BasisState):
         Optional[sp.Rational | int | str],
     ]:
         if name == "J":
-            return ("J", sp.S(str(self.J), rational=True))
+            return ("J", _exact_number(self.J))
         elif name == "mJ":
-            return ("mJ", sp.S(str(self.mJ), rational=True))
+            return ("mJ", _exact_number(self.mJ))
         elif name == "I1":
-            return ("I₁", sp.S(str(self.I1), rational=True))
+            return ("I₁", _exact_number(self.I1))
         elif name == "I2":
-            return ("I₂", sp.S(str(self.I2), rational=True))
+            return ("I₂", _exact_number(self.I2))
         elif name == "m1":
-            return ("m₁", sp.S(str(self.m1), rational=True))
+            return ("m₁", _exact_number(self.m1))
         elif name == "m2":
-            return ("m₂", sp.S(str(self.m2), rational=True))
+            return ("m₂", _exact_number(self.m2))
         elif name == "P":
             P: str = ""
             if self.P == 1:

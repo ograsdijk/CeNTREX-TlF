@@ -68,21 +68,6 @@ def _state_label(
     return str(state.largest if hasattr(state, "largest") else state)
 
 
-def _dominant_state_index(
-    target_state: states.CoupledState,
-    basis_states: Sequence[states.CoupledState],
-) -> int:
-    vec = np.asarray((1.0 * target_state).state_vector(basis_states), dtype=np.complex128)
-    idx = int(np.argmax(np.abs(vec) ** 2))
-    overlap = float(np.abs(vec[idx]) ** 2)
-    if overlap < 0.5:
-        raise ValueError(
-            "Could not identify a unique dominant state in the fixed basis; "
-            f"largest overlap was only {overlap:.3f}."
-        )
-    return idx
-
-
 def _selector_indices(
     qn: Sequence[states.CoupledState],
     selector: states.QuantumSelector,

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import warnings
-from typing import Sequence
+from contextlib import contextmanager, nullcontext
+from typing import Iterator, Sequence
 
 import numpy as np
 
 from centrex_tlf import couplings, hamiltonian, lindblad, states, transitions
+from centrex_tlf.couplings.coupling_matrix import (
+    DEFAULT_WEAK_MAIN_FRACTION,
+    WeakMainCouplingWarning,
+)
 from centrex_tlf.effective_hamiltonian._utility import (
     _as_field_vector,
     _symmetrize,
@@ -29,6 +34,7 @@ from centrex_tlf.effective_hamiltonian._embedding import (
 from centrex_tlf.effective_hamiltonian.operator_bundle import (
     OperatorBundle,
     _compact_transition_frequency,
+    _scale_bundle_to_reference_intensity,
     _shift_bundle_to_common_frequency_frame,
     _transform_operator_bundle,
 )
@@ -125,6 +131,26 @@ def _warn_large_operator_grid_variation(
     )
 
 
+@contextmanager
+def _main_coupling_warnings_at_reference(is_reference: bool) -> Iterator[None]:
+    """Warn about the main pair only where the Rabi rate of the model refers to it."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", WeakMainCouplingWarning)
+        yield
+    for warning in caught:
+        message: Warning | str = warning.message
+        if issubclass(warning.category, WeakMainCouplingWarning):
+            if not is_reference:
+                continue
+            message = (
+                f"at master_field: {message} The Rabi rate of this model refers to this "
+                "pair at master_field, so choosing another master_field can also help."
+            )
+        warnings.warn_explicit(
+            message, warning.category, warning.filename, warning.lineno
+        )
+
+
 def prepare_interpolated_effective_model(
     *,
     field_points: Sequence[float | Sequence[float] | np.ndarray],
@@ -135,6 +161,10 @@ def prepare_interpolated_effective_model(
     interpolation_kind: str = "linear",
     keep_diagnostics: bool = True,
     grid_variation_warning_threshold: float | None = 1.0,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
+    ground_main: states.CoupledState | None = None,
+    excited_main: states.CoupledState | None = None,
+    _one_laser_intensity: bool = False,
 ) -> PreparedInterpolatedEffectiveHamiltonianModel:
     if interpolation_kind != "linear":
         raise ValueError(
@@ -186,26 +216,34 @@ def prepare_interpolated_effective_model(
     patch_systems: list[lindblad.utils_setup.OBESystem] = []
     patch_bundles: list[OperatorBundle] = []
     patch_transition_frequencies: list[float] = []
+    patch_main_couplings: list[complex] = []
     for field_z in unique_sorted.tolist():
         electric = np.array([0.0, 0.0, float(field_z)], dtype=np.float64)
-        system, bundle = build_compact_reference_decomposed_bundle(
-            transition=transition,
-            optical_polarization=optical_polarization,
-            electric_field=electric,
-            magnetic_field=magnetic,
-        )
+        # With one laser intensity for all field points, only the main coupling at
+        # master_field sets the meaning of the Rabi rate.
+        with (
+            _main_coupling_warnings_at_reference(field_z == master_value)
+            if _one_laser_intensity
+            else nullcontext()
+        ):
+            system, bundle = build_compact_reference_decomposed_bundle(
+                transition=transition,
+                optical_polarization=optical_polarization,
+                electric_field=electric,
+                magnetic_field=magnetic,
+                weak_main_fraction=weak_main_fraction,
+                ground_main=ground_main,
+                excited_main=excited_main,
+            )
         patch_systems.append(system)
         patch_bundles.append(bundle)
+        patch_main_couplings.append(complex(system.couplings[0].main_coupling))
         # Cheap given the system is already built (an index lookup plus a
         # diagonal read). Computing it here spares
         # prepare_lindblad_safe_compact_interpolated_model a second full
         # rebuild of every patch.
         patch_transition_frequencies.append(
-            _compact_transition_frequency(
-                system,
-                transition=transition,
-                optical_polarization=optical_polarization,
-            )
+            _compact_transition_frequency(system)
         )
 
     master_index = int(np.where(unique_sorted == master_value)[0][0])
@@ -350,6 +388,7 @@ def prepare_interpolated_effective_model(
         patch_transition_frequencies=np.asarray(
             patch_transition_frequencies, dtype=np.float64
         ),
+        patch_main_couplings=np.asarray(patch_main_couplings, dtype=np.complex128),
         keep_diagnostics=bool(keep_diagnostics),
         grid_variation_diagnostics=grid_variation_diagnostics,
     )
@@ -365,6 +404,9 @@ def prepare_lindblad_safe_compact_interpolated_model(
     interpolation_kind: str = "linear",
     keep_diagnostics: bool = True,
     grid_variation_warning_threshold: float | None = 1.0,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
+    ground_main: states.CoupledState | None = None,
+    excited_main: states.CoupledState | None = None,
 ) -> PreparedLindbladSafeCompactInterpolatedHamiltonianModel:
     base_model = prepare_interpolated_effective_model(
         field_points=field_points,
@@ -375,14 +417,20 @@ def prepare_lindblad_safe_compact_interpolated_model(
         interpolation_kind=interpolation_kind,
         keep_diagnostics=keep_diagnostics,
         grid_variation_warning_threshold=None,
+        weak_main_fraction=weak_main_fraction,
+        ground_main=ground_main,
+        excited_main=excited_main,
+        _one_laser_intensity=True,
     )
     stored_frequencies = base_model.patch_transition_frequencies
-    if stored_frequencies is None:
+    stored_couplings = base_model.patch_main_couplings
+    if stored_frequencies is None or stored_couplings is None:
         # Fallback for a model that did not come from
         # prepare_interpolated_effective_model and so carries no frequencies.
         # Rebuilds every patch, which is what this function used to do
         # unconditionally.
         rebuilt_frequencies: list[float] = []
+        rebuilt_couplings: list[complex] = []
         for field_z in np.asarray(base_model.field_points, dtype=np.float64).tolist():
             electric = np.array([0.0, 0.0, float(field_z)], dtype=np.float64)
             system, _ = build_compact_reference_decomposed_bundle(
@@ -390,27 +438,30 @@ def prepare_lindblad_safe_compact_interpolated_model(
                 optical_polarization=optical_polarization,
                 electric_field=electric,
                 magnetic_field=magnetic_field,
+                weak_main_fraction=weak_main_fraction,
+                ground_main=ground_main,
+                excited_main=excited_main,
             )
+            rebuilt_couplings.append(complex(system.couplings[0].main_coupling))
             rebuilt_frequencies.append(
-                _compact_transition_frequency(
-                    system,
-                    transition=transition,
-                    optical_polarization=optical_polarization,
-                )
+                _compact_transition_frequency(system)
             )
         patch_transition_frequencies_arr = np.asarray(
             rebuilt_frequencies, dtype=np.float64
         )
+        main_couplings = np.asarray(rebuilt_couplings, dtype=np.complex128)
     else:
         patch_transition_frequencies_arr = np.asarray(
             stored_frequencies, dtype=np.float64
         )
+        main_couplings = np.asarray(stored_couplings, dtype=np.complex128)
     if patch_transition_frequencies_arr.shape[0] != len(base_model.field_points):
         raise ValueError(
             "patch_transition_frequencies does not match the number of field points"
         )
     master_index = int(np.argmin(np.abs(np.asarray(base_model.field_points, dtype=np.float64) - float(base_model.master_field))))
     common_omega_reference = float(patch_transition_frequencies_arr[master_index])
+    reference_main_coupling = complex(main_couplings[master_index])
     target_indices = np.concatenate([base_model.ground_indices, base_model.sink_indices]).astype(np.int64)
     lindblad_safe_patches: list[LindbladSafeCompactInterpolatedPatch] = []
     for index, patch in enumerate(base_model.patches):
@@ -418,6 +469,11 @@ def prepare_lindblad_safe_compact_interpolated_model(
             patch.bundle,
             delta_omega=float(patch_transition_frequencies_arr[index] - common_omega_reference),
             common_omega_reference=common_omega_reference,
+        )
+        shifted_bundle = _scale_bundle_to_reference_intensity(
+            shifted_bundle,
+            main_coupling=main_couplings[index],
+            reference_main_coupling=reference_main_coupling,
         )
         lindblad_safe_patches.append(
             LindbladSafeCompactInterpolatedPatch(
@@ -463,6 +519,8 @@ def prepare_lindblad_safe_compact_interpolated_model(
         patches=patches,
         keep_diagnostics=bool(keep_diagnostics),
         grid_variation_diagnostics=grid_variation_diagnostics,
+        patch_main_couplings=main_couplings,
+        reference_main_coupling=reference_main_coupling,
     )
 
 
@@ -475,6 +533,9 @@ def prepare_instantaneous_interpolated_effective_model(
     master_field: float | Sequence[float] | np.ndarray | None = None,
     keep_diagnostics: bool = True,
     grid_variation_warning_threshold: float | None = 1.0,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
+    ground_main: states.CoupledState | None = None,
+    excited_main: states.CoupledState | None = None,
 ) -> PreparedInstantaneousInterpolatedEffectiveHamiltonianModel:
     if len(field_points) < 2:
         raise ValueError(
@@ -532,6 +593,9 @@ def prepare_instantaneous_interpolated_effective_model(
             optical_polarization=optical_polarization,
             electric_field=electric,
             magnetic_field=magnetic,
+            weak_main_fraction=weak_main_fraction,
+            ground_main=ground_main,
+            excited_main=excited_main,
         )
         patch_systems.append(system)
         patch_bundles.append(bundle)

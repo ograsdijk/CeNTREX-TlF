@@ -16,15 +16,80 @@ from centrex_tlf.effective_hamiltonian.models import (
 
 
 def _complex_superop_to_split_real(L: np.ndarray) -> np.ndarray:
-    n2 = L.shape[0]
-    A = np.real(L)
-    B = np.imag(L)
-    L_real = np.zeros((2 * n2, 2 * n2), dtype=np.float64)
-    L_real[:n2, :n2] = A
-    L_real[:n2, n2:] = -B
-    L_real[n2:, :n2] = B
-    L_real[n2:, n2:] = A
-    return L_real
+    return np.block([[L.real, -L.imag], [L.imag, L.real]])
+
+
+# Entries below this fraction of an operator's largest one are rounding noise from
+# the basis alignment. Kept, they fill the sparse matrices about tenfold.
+_RELATIVE_CUTOFF = 1e-13
+
+
+def _split_real_entries(superoperator: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Significant entries of a complex superoperator acting on (Re rho, Im rho).
+
+    Returns flat indices into the (2 n2, 2 n2) real matrix and the values.
+    """
+    n2 = superoperator.shape[0]
+    cutoff = _RELATIVE_CUTOFF * np.abs(superoperator).max(initial=0.0)
+    indices = []
+    values = []
+    for part, blocks in (
+        (superoperator.real, ((0, 0, 1.0), (n2, n2, 1.0))),
+        (superoperator.imag, ((0, n2, -1.0), (n2, 0, 1.0))),
+    ):
+        rows, cols = np.nonzero(np.abs(part) > cutoff)
+        entries = part[rows, cols]
+        for row_offset, col_offset, sign in blocks:
+            indices.append((rows + row_offset) * (2 * n2) + cols + col_offset)
+            values.append(sign * entries)
+    return np.concatenate(indices), np.concatenate(values)
+
+
+def _interpolation_coefficients(
+    grid: np.ndarray, values: np.ndarray, interpolation: str
+) -> np.ndarray:
+    """Polynomial coefficients, shape (n_grid - 1, n_entries, 4), of each entry."""
+    h = np.diff(grid)[:, None]
+    delta = np.diff(values, axis=0) / h
+    coefficients = np.zeros((len(grid) - 1, values.shape[1], 4), dtype=np.float64)
+    coefficients[:, :, 0] = values[:-1]
+    if interpolation != "pchip":
+        coefficients[:, :, 1] = delta
+        return coefficients
+    slopes = np.zeros_like(values)
+    slopes[0] = delta[0]
+    slopes[-1] = delta[-1]
+    left, right = delta[:-1], delta[1:]
+    w1 = 2.0 * h[1:] + h[:-1]
+    w2 = h[1:] + 2.0 * h[:-1]
+    monotonic = left * right > 0.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slopes[1:-1] = np.where(monotonic, (w1 + w2) / (w1 / left + w2 / right), 0.0)
+    coefficients[:, :, 1] = slopes[:-1]
+    coefficients[:, :, 2] = (3.0 * delta - 2.0 * slopes[:-1] - slopes[1:]) / h
+    coefficients[:, :, 3] = (slopes[:-1] + slopes[1:] - 2.0 * delta) / (h * h)
+    return coefficients
+
+
+def _sparse_operator(
+    entries: Sequence[tuple[np.ndarray, np.ndarray]],
+    grid: np.ndarray,
+    real_dim: int,
+    interpolation: str,
+) -> dict[str, object]:
+    """One sparse pattern for all field points, with interpolated values."""
+    pattern = np.unique(np.concatenate([indices for indices, _ in entries]))
+    values = np.zeros((len(grid), pattern.size), dtype=np.float64)
+    for row, (indices, entry_values) in zip(values, entries):
+        row[np.searchsorted(pattern, indices)] = entry_values
+    rows, cols = np.divmod(pattern, real_dim)
+    return {
+        "row_ptrs": np.searchsorted(rows, np.arange(real_dim + 1)).astype(np.int64),
+        "col_indices": cols.astype(np.int64),
+        "pchip_coeffs": _interpolation_coefficients(grid, values, interpolation).reshape(-1),
+        "grid": grid,
+        "nnz": int(pattern.size),
+    }
 
 
 def _complex_rho_to_split_real(rho: np.ndarray) -> np.ndarray:
@@ -51,91 +116,26 @@ def prepare_effective_lindblad_rust_plan(
     real_dim = 2 * n2
     n_grid = len(model.field_points)
 
-    l_combined_dense = []
-    l_opt_dense = []
-    l_det_dense = []
+    grid = np.asarray(model.field_points, dtype=np.float64)
+    combined_entries = []
+    optical_entries = []
+    detuning_entries = []
+    # The patches are the operators at the grid points, so nothing is interpolated here.
+    for patch in model.patches:
+        bundle = patch.bundle
+        combined_entries.append(
+            _split_real_entries(
+                _hamiltonian_superoperator(bundle.h_internal)
+                + _dissipator_superoperator(bundle.c_array)
+            )
+        )
+        optical_entries.append(_split_real_entries(_hamiltonian_superoperator(bundle.h_opt)))
+        detuning_entries.append(_split_real_entries(_hamiltonian_superoperator(bundle.h_det)))
 
-    for field_z in model.field_points.tolist():
-        bundle = model.effective_bundle(float(field_z))
-        L_int = _hamiltonian_superoperator(bundle.h_internal)
-        L_opt = _hamiltonian_superoperator(bundle.h_opt)
-        L_det = _hamiltonian_superoperator(bundle.h_det)
-        L_diss = bundle.dissipator_superoperator()
-        L_combined = L_int + L_diss
-
-        l_combined_dense.append(_complex_superop_to_split_real(L_combined))
-        l_opt_dense.append(_complex_superop_to_split_real(L_opt))
-        l_det_dense.append(_complex_superop_to_split_real(L_det))
-
-    def _build_sparse_operator(matrices, name, interp=operator_interpolation):
-        tol = 1e-15
-        union_mask = np.zeros((real_dim, real_dim), dtype=bool)
-        for m in matrices:
-            union_mask |= np.abs(m) > tol
-        row_ptrs = [0]
-        col_indices = []
-        for i in range(real_dim):
-            cols = np.where(union_mask[i])[0]
-            col_indices.extend(cols.tolist())
-            row_ptrs.append(len(col_indices))
-        nnz = len(col_indices)
-        density = nnz / (real_dim * real_dim) * 100
-        values_per_grid = []
-        for m in matrices:
-            vals = []
-            for i in range(real_dim):
-                for j_pos in range(row_ptrs[i], row_ptrs[i + 1]):
-                    j = col_indices[j_pos]
-                    vals.append(m[i, j])
-            values_per_grid.append(np.array(vals, dtype=np.float64))
-        grid = np.asarray(model.field_points, dtype=np.float64)
-        n_g = len(grid)
-        all_coeffs = []
-        for entry_idx in range(nnz):
-            entry_values = np.array([values_per_grid[g][entry_idx] for g in range(n_g)], dtype=np.float64)
-            h = np.diff(grid)
-            delta = np.diff(entry_values) / h
-            if interp == "pchip":
-                d = np.zeros(n_g, dtype=np.float64)
-                d[0] = delta[0] if n_g > 1 else 0.0
-                d[-1] = delta[-1] if n_g > 1 else 0.0
-                for k in range(1, n_g - 1):
-                    if delta[k - 1] * delta[k] <= 0.0:
-                        d[k] = 0.0
-                    else:
-                        w1 = 2.0 * h[k] + h[k - 1]
-                        w2 = h[k] + 2.0 * h[k - 1]
-                        d[k] = (w1 + w2) / (w1 / delta[k - 1] + w2 / delta[k])
-                for k in range(n_g - 1):
-                    c0 = entry_values[k]
-                    c1 = d[k]
-                    c2 = (3.0 * delta[k] - 2.0 * d[k] - d[k + 1]) / h[k]
-                    c3 = (d[k] + d[k + 1] - 2.0 * delta[k]) / (h[k] * h[k])
-                    all_coeffs.extend([c0, c1, c2, c3])
-            else:
-                for k in range(n_g - 1):
-                    c0 = entry_values[k]
-                    c1 = delta[k]
-                    all_coeffs.extend([c0, c1, 0.0, 0.0])
-        pchip_coeffs_flat = np.zeros((n_g - 1) * nnz * 4, dtype=np.float64)
-        for interval in range(n_g - 1):
-            for entry_idx in range(nnz):
-                src_offset = entry_idx * (n_g - 1) * 4 + interval * 4
-                dst_offset = interval * nnz * 4 + entry_idx * 4
-                pchip_coeffs_flat[dst_offset:dst_offset + 4] = all_coeffs[src_offset:src_offset + 4]
-        return {
-            "row_ptrs": np.array(row_ptrs, dtype=np.int64),
-            "col_indices": np.array(col_indices, dtype=np.int64),
-            "pchip_coeffs": pchip_coeffs_flat,
-            "grid": grid,
-            "nnz": nnz,
-            "density": density,
-            "name": name,
-        }
-
-    sparse_combined = _build_sparse_operator(l_combined_dense, "L_combined")
-    sparse_opt = _build_sparse_operator(l_opt_dense, "L_opt")
-    sparse_det = _build_sparse_operator(l_det_dense, "L_det")
+    sparse_combined, sparse_opt, sparse_det = (
+        _sparse_operator(entries, grid, real_dim, operator_interpolation)
+        for entries in (combined_entries, optical_entries, detuning_entries)
+    )
 
     param_graph_payload = lower_parameter_graph(parameters)
 
@@ -182,7 +182,7 @@ def prepare_effective_lindblad_rust_plan(
         "n_states": n_states,
         "real_dim": real_dim,
         "n_grid": n_grid,
-        "field_grid": np.asarray(model.field_points, dtype=np.float64),
+        "field_grid": grid,
         "sparse_combined": sparse_combined,
         "sparse_opt": sparse_opt,
         "sparse_det": sparse_det,
@@ -198,6 +198,32 @@ def prepare_effective_lindblad_rust_plan(
     }
 
     return prepare_effective_lindblad_plan_py(plan_dict)
+
+
+_INTEGRAL_OUTPUTS = ("weighted_integral", "photon_integral", "excited_population")
+
+
+def _integral_weights(
+    output: str,
+    weights: Sequence[tuple[int, float]] | None,
+    n_states: int,
+) -> list[tuple[int, float]] | None:
+    """Check (level, weight) pairs and convert levels to positions of the diagonal."""
+    if output not in _INTEGRAL_OUTPUTS:
+        if weights is not None:
+            raise ValueError("integral_weights are only valid with integral outputs")
+        return None
+    if weights is None:
+        raise ValueError(f"output={output!r} requires integral_weights")
+    converted = []
+    for level, weight in weights:
+        if not 0 <= int(level) < n_states:
+            raise ValueError(
+                f"integral_weights index {level} is not a level of this {n_states}-level model; "
+                "give the level itself, not its position in the flattened density matrix"
+            )
+        converted.append((int(level) * (n_states + 1), float(weight)))
+    return converted
 
 
 def solve_effective_lindblad(
@@ -217,6 +243,12 @@ def solve_effective_lindblad(
     output_when: str = "saveat",
     integral_weights: list[tuple[int, float]] | None = None,
 ):
+    """Solve one trajectory of an effective plan.
+
+    The integral outputs need ``integral_weights``, pairs of (level index, weight), and
+    return one value in ``result.rho``: the weighted populations integrated over time.
+    Photons per molecule are ``[(i, Γ) for i in model.excited_indices]``.
+    """
     from centrex_tlf.centrex_tlf_rust import solve_effective_lindblad_py
 
     n_states = rho0.shape[0]
@@ -242,13 +274,13 @@ def solve_effective_lindblad(
         solver,
         output,
         output_indices,
-        integral_weights,
+        _integral_weights(output, integral_weights, n_states),
     )
 
     times = np.asarray(times, dtype=np.float64)
     values = np.asarray(values)
 
-    if output in ("weighted_integral", "photon_integral", "excited_population"):
+    if output in _INTEGRAL_OUTPUTS:
         return EffectiveLindbladResult(t=times, rho=values, n_states=n_states)
 
     if output == "full":
@@ -365,6 +397,7 @@ def _call_batch_rust(
     output_when: str,
     parallel: bool,
     threads: int | None,
+    integral_weights: list[tuple[int, float]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int, int, dict]:
     from centrex_tlf.centrex_tlf_rust import solve_effective_lindblad_batch_py
 
@@ -374,9 +407,9 @@ def _call_batch_rust(
         effective_saveat = np.array([t_span[1]], dtype=np.float64)
         effective_save_start = False
 
-    # Keyword arguments: the Rust signature also takes output_indices and
-    # integral_weights between `output` and `parameter_slot_indices`, so passing
-    # these positionally shifted every later argument.
+    # Keyword arguments: the Rust signature also takes output_indices between
+    # `output` and `integral_weights`, so passing these positionally would shift
+    # every later argument.
     times, flat_values, width, time_count, solver_stats = solve_effective_lindblad_batch_py(
         plan,
         y0,
@@ -390,6 +423,7 @@ def _call_batch_rust(
         maxiters=int(maxiters),
         solver=solver,
         output=output,
+        integral_weights=integral_weights,
         parameter_slot_indices=slot_indices if slot_indices else None,
         parameter_batch=parameter_batch,
         trajectory_count=trajectory_count,
@@ -405,6 +439,16 @@ def _call_batch_rust(
         values_array = values_array.reshape((trajectory_count, int(time_count), int(width)))
 
     return times_array, values_array, width, time_count, dict(solver_stats)
+
+
+def _check_scan_output(output: str, output_when: str) -> None:
+    if output not in ("populations", "full", *_INTEGRAL_OUTPUTS):
+        raise NotImplementedError(
+            "effective scans support output='populations', 'full' or an integral output: "
+            + ", ".join(_INTEGRAL_OUTPUTS)
+        )
+    if output in _INTEGRAL_OUTPUTS and output_when != "final":
+        raise ValueError("integral outputs give the value at the end; use output_when='final'")
 
 
 def parameter_scan(
@@ -426,9 +470,10 @@ def parameter_scan(
     parallel: bool = True,
     threads: int | None = None,
     metadata: Mapping[str, Any] | None = None,
+    integral_weights: Sequence[tuple[int, float]] | None = None,
 ) -> EffectiveLindbladBatchResult:
-    if output not in {"populations", "full"}:
-        raise NotImplementedError("effective Hamiltonian batch supports output='populations' or 'full'")
+    _check_scan_output(output, output_when)
+    weights = _integral_weights(output, integral_weights, rho0.shape[0])
     if output_when not in {"final", "saveat"}:
         raise ValueError("output_when must be 'final' or 'saveat'")
     if output_when == "saveat" and saveat is None:
@@ -455,6 +500,7 @@ def parameter_scan(
         abstol=abstol, reltol=reltol, dt=dt, maxiters=maxiters,
         output=output, output_when=output_when,
         parallel=parallel, threads=threads,
+        integral_weights=weights,
     )
 
     return EffectiveLindbladBatchResult(
@@ -487,11 +533,12 @@ def grid_scan(
     parallel: bool = True,
     threads: int | None = None,
     metadata: Mapping[str, Any] | None = None,
+    integral_weights: Sequence[tuple[int, float]] | None = None,
 ) -> EffectiveLindbladBatchResult:
     if not scan:
         raise ValueError("scan must contain at least one parameter")
-    if output not in {"populations", "full"}:
-        raise NotImplementedError("effective Hamiltonian batch supports output='populations' or 'full'")
+    _check_scan_output(output, output_when)
+    weights = _integral_weights(output, integral_weights, rho0.shape[0])
     if output_when not in {"final", "saveat"}:
         raise ValueError("output_when must be 'final' or 'saveat'")
     if output_when == "saveat" and saveat is None:
@@ -522,6 +569,7 @@ def grid_scan(
         abstol=abstol, reltol=reltol, dt=dt, maxiters=maxiters,
         output=output, output_when=output_when,
         parallel=parallel, threads=threads,
+        integral_weights=weights,
     )
 
     result = EffectiveLindbladBatchResult(

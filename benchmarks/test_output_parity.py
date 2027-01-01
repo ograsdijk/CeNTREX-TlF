@@ -102,7 +102,7 @@ for mode in ["full", "populations", "selected"]:
         print(f"  {mode:20s}: FAILED - {e}")
 
 # weighted_integral - integrate trace (should = t_span length for normalized state)
-diag_indices = [(i * n_eff + i, 1.0) for i in range(n_eff)]
+diag_indices = [(i, 1.0) for i in range(n_eff)]
 try:
     r = solve_effective_lindblad(plan, rho0_eff, (0, 50e-6),
                                  saveat=saveat_eff, reltol=1e-6, abstol=1e-8,

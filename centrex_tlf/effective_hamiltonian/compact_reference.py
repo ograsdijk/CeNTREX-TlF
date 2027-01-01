@@ -6,6 +6,7 @@ import numpy as np
 import sympy as smp
 
 from centrex_tlf import couplings, hamiltonian, lindblad, states, transitions
+from centrex_tlf.couplings.coupling_matrix import DEFAULT_WEAK_MAIN_FRACTION
 from centrex_tlf.effective_hamiltonian._utility import (
     _as_field_vector,
     _selector_indices,
@@ -22,12 +23,19 @@ def build_compact_reference_decomposed_bundle(
     electric_field: Sequence[float] | np.ndarray = (0.0, 0.0, 100.0),
     magnetic_field: Sequence[float] | np.ndarray = (0.0, 0.0, 1e-5),
     polarization_scale: float = 1.0,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
+    ground_main: states.CoupledState | None = None,
+    excited_main: states.CoupledState | None = None,
 ) -> tuple[lindblad.utils_setup.OBESystem, OperatorBundle]:
     electric = _as_field_vector(electric_field)
     magnetic = _as_field_vector(magnetic_field)
+    if (ground_main is None) != (excited_main is None):
+        raise ValueError("Pass both ground_main and excited_main, or neither.")
     transition_selectors = couplings.generate_transition_selectors(
         transitions=[transition],
         polarizations=[[optical_polarization]],
+        ground_mains=None if ground_main is None else [1.0 * ground_main],
+        excited_mains=None if excited_main is None else [1.0 * excited_main],
     )
     system = lindblad.generate_OBE_system_transitions(
         [transition],
@@ -35,9 +43,11 @@ def build_compact_reference_decomposed_bundle(
         E=electric,
         B=magnetic,
         qn_compact=True,
+        weak_main_fraction=weak_main_fraction,
     )
 
     symbols = list(system.H_symbolic.free_symbols)
+    polarization_names = {str(symbol) for symbol in system.polarization_symbols[0]}
     ham_lambdify = smp.lambdify(symbols, system.H_symbolic, modules="numpy", cse=True)
 
     def evaluate_compact_hamiltonian(
@@ -52,10 +62,8 @@ def build_compact_reference_decomposed_bundle(
                 values[name] = complex(rabi_value)
             elif name.startswith("\u03b4"):
                 values[name] = float(detuning_value)
-            elif name.startswith("PZ"):
+            elif name in polarization_names:
                 values[name] = float(polarization_scale)
-            elif name.startswith("PX") or name.startswith("PY"):
-                values[name] = 0.0
             else:
                 raise ValueError(f"Unsupported compact-reference symbol {name}")
         return np.asarray(ham_lambdify(**values), dtype=np.complex128)

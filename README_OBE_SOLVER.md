@@ -1521,6 +1521,20 @@ result = solve_effective_lindblad(
 )
 ```
 
+The Rabi rate and detuning of this model refer to the main pair at `master_field`. A constant
+Rabi rate is a constant laser intensity and a constant detuning a fixed laser frequency, also
+when the electric field changes. Convert power with `model.reference_main_coupling`:
+
+```python
+rabi_rate = power_to_rabi_rectangular_beam(power, abs(model.reference_main_coupling), wx, wy)
+```
+
+Choose a `master_field` where the main pair is not weak, or pass another pair with `ground_main`
+and `excited_main`. A `WeakMainCouplingWarning` is only given for `master_field`, and
+`weak_main_fraction` sets its tolerance; at other field points a weak pair does no harm. This applies to
+`prepare_lindblad_safe_compact_interpolated_model` only: in the other interpolated models both
+quantities refer to the main pair at each field point.
+
 Effective single-solve outputs:
 
 | Output | Meaning |
@@ -1528,7 +1542,7 @@ Effective single-solve outputs:
 | `full` | Effective density matrices in `result.rho`; `result.density_matrices()` returns the same data. |
 | `populations` | Population array in `result.rho`. |
 | `selected` | Selected effective density-matrix entries. |
-| `weighted_integral`, `photon_integral`, `excited_population` | Integral-style observable arrays. |
+| `weighted_integral`, `photon_integral`, `excited_population` | One value: the populations weighted with `integral_weights`, pairs of (level, weight), integrated over time. |
 
 Effective batch scans live in `centrex_tlf.effective_hamiltonian.rust_plan`.
 Because the names overlap with full OBE scans, import aliases are usually
@@ -1565,15 +1579,35 @@ effective_grid = effective_grid_scan(
 )
 ```
 
-Effective batch `parameter_scan` and `grid_scan` currently support
-`output="populations"` and `output="full"`. Final output has shape
+Effective batch `parameter_scan` and `grid_scan` support `output="populations"`,
+`output="full"` and, with `output_when="final"`, the integral outputs. Photons per
+molecule for each scan point:
+
+```python
+photons = effective_grid_scan(
+    plan,
+    rho0,
+    (0.0, 100e-6),
+    scan={detuning: detuning_axis},
+    output="photon_integral",
+    integral_weights=[(int(i), float(GAMMA)) for i in model.excited_indices],
+).values[:, 0]
+```
+
+Final output has shape
 `(n_trajectories, width)`, and save-at output has shape
 `(n_trajectories, n_times, width)`. Effective grid results include
 `metadata["grid_shape"]` and `metadata["grid_axes"]`.
 
 `operator_interpolation="linear"` and `"pchip"` are supported when preparing
 the effective Rust plan. Use the interpolation mode that matches how the
-effective operator grid was validated for the model.
+effective operator grid was validated for the model. `"pchip"` does not conserve the
+trace exactly between field points: up to 1e-4 in 20 us for Q(1) F1'=1/2 F'=0 with
+points at 0, 10, 25 and 50 V/cm. `"linear"` does.
+
+Solves evolve only the density-matrix elements that the initial state can reach, so an
+initial state without coherences is cheaper. `solver="dop853"` is 1.2 to 1.3x faster than
+`dopri5` for Q(1) F1'=3/2 F'=2 at the same tolerance, with smaller errors.
 
 ## Performance Notes
 

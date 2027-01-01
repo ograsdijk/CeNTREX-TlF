@@ -20,15 +20,20 @@ built once at module scope.
 
 from __future__ import annotations
 
+import warnings
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from centrex_tlf import couplings, transitions
+from centrex_tlf import couplings, states, transitions
+from centrex_tlf.couplings.coupling_matrix import WeakMainCouplingWarning
 from centrex_tlf.effective_hamiltonian.compact_reference import (
     build_compact_reference_decomposed_bundle,
 )
 from centrex_tlf.effective_hamiltonian.operator_bundle import (
     _compact_transition_frequency,
+    _scale_bundle_to_reference_intensity,
 )
 from centrex_tlf.effective_hamiltonian.preparation import (
     prepare_interpolated_effective_model,
@@ -142,11 +147,7 @@ def test_patch_transition_frequencies_match_independent_rebuild(
             electric_field=np.array([0.0, 0.0, float(field_z)], dtype=np.float64),
             magnetic_field=np.asarray(MAGNETIC_FIELD, dtype=np.float64),
         )
-        rebuilt.append(
-            _compact_transition_frequency(
-                system, transition=TRANSITION, optical_polarization=polarization
-            )
-        )
+        rebuilt.append(_compact_transition_frequency(system))
     np.testing.assert_allclose(
         np.asarray(safe_model.patch_transition_frequencies, dtype=np.float64),
         np.asarray(rebuilt, dtype=np.float64),
@@ -178,3 +179,259 @@ def test_safe_model_matches_base_model_layout(safe_model, base_model):
         safe_model.target_indices,
         np.concatenate([base_model.ground_indices, base_model.sink_indices]),
     )
+
+
+def _weak_scan_line_position_MHz(model, field_z: float, ground_index: int) -> float:
+    """Detuning of the excitation maximum for a weak laser, starting in one level.
+
+    The excited population averaged over exp(-s t) needs one linear solve per
+    detuning, ``s (s - L)^-1 rho0``, and peaks at the same place as a time
+    evolution of duration ~1/s.
+    """
+    bundle = model.effective_bundle(field_z)
+    n_states = model.n_effective_states
+    rho0 = np.zeros((n_states, n_states), dtype=np.complex128)
+    rho0[ground_index, ground_index] = 1.0
+    rate = 1 / 20e-6
+    detunings = np.arange(-1.0, 1.01, 0.1)
+    excited = []
+    for detuning in detunings:
+        liouvillian = bundle.liouvillian_superoperator(
+            rabi_rate=1e5, detuning=2 * np.pi * 1e6 * detuning
+        )
+        rho = np.linalg.solve(
+            rate * np.eye(n_states**2) - liouvillian, rate * rho0.reshape(-1)
+        ).reshape(n_states, n_states)
+        excited.append(np.real(np.diag(rho))[model.excited_indices].sum())
+    peak = int(np.argmax(excited))
+    assert 0 < peak < len(detunings) - 1, "line lies outside the scan"
+    a, b, _ = np.polyfit(
+        detunings[peak - 1 : peak + 2], np.asarray(excited)[peak - 1 : peak + 2], 2
+    )
+    return float(-b / (2 * a))
+
+
+def test_fixed_laser_sees_the_line_move_with_the_field(safe_model):
+    """The line must appear at its own shift from the reference-field line."""
+    reference = safe_model.patches[FIELD_POINTS.index(MASTER_FIELD)].bundle
+    energies = np.real(np.diag(reference.h_internal))
+    # The main ground level has zero energy at the reference field. It is not
+    # `ground_main_index`, which is the most strongly driven level and has its
+    # line elsewhere.
+    ground = [i for i in safe_model.ground_indices if abs(energies[i]) < 1e3]
+    assert len(ground) == 1
+
+    shifts = (
+        np.asarray(safe_model.patch_transition_frequencies)
+        - safe_model.common_omega_reference
+    ) / (2 * np.pi * 1e6)
+    assert np.max(np.abs(shifts)) > 0.3  # otherwise the sign is not tested
+    for field_z, shift in zip(FIELD_POINTS, shifts):
+        line = _weak_scan_line_position_MHz(safe_model, field_z, ground[0])
+        assert line == pytest.approx(shift, abs=0.02)
+
+
+def test_constant_rabi_rate_means_constant_laser_field(safe_model):
+    """The coupling must follow the dipole matrix elements as the field changes.
+
+    Checked against `build_optical_field_grid`, which tracks the same levels with
+    separate code and does not normalize to a main coupling. The summed strength is
+    compared because the fixed basis mixes levels within the manifolds.
+    """
+    grid = transitions.build_optical_field_grid(1, max(FIELD_POINTS))
+    parity = TRANSITION.P_excited
+    strengths = np.array(
+        [
+            sum(
+                component.strength
+                for component in grid.components(TRANSITION, field_z)
+                if component.q == 0 and component.upper.P == parity
+            )
+            for field_z in FIELD_POINTS
+        ]
+    )
+    block = np.ix_(safe_model.ground_indices, safe_model.excited_indices)
+    model_strengths = np.array(
+        [np.sum(np.abs(patch.bundle.h_opt[block]) ** 2) for patch in safe_model.patches]
+    )
+    np.testing.assert_allclose(
+        model_strengths / model_strengths[1], strengths / strengths[1],
+        rtol=2e-3,
+    )
+    for patch in safe_model.patches:
+        h_opt = patch.bundle.h_opt
+        np.testing.assert_allclose(h_opt, h_opt.conj().T, atol=1e-12)
+
+
+def test_intensity_scaling_undoes_the_main_coupling_division(safe_model):
+    """Also when the main coupling changes sign or phase between field points."""
+    bundle = safe_model.patches[0].bundle
+    excited = np.asarray(bundle.excited_indices)
+    lower = np.setdiff1d(np.arange(bundle.h_opt.shape[0]), excited)
+    dipoles = np.random.default_rng(1).normal(size=(lower.size, excited.size))
+
+    def divided_by(main_coupling):
+        h_opt = np.zeros_like(bundle.h_opt, dtype=np.complex128)
+        h_opt[np.ix_(lower, excited)] = dipoles / main_coupling
+        return replace(bundle, h_opt=h_opt + h_opt.conj().T)
+
+    reference = divided_by(0.2).h_opt
+    for main_coupling in (0.2, 0.01, -0.01, 0.1j):
+        scaled = _scale_bundle_to_reference_intensity(
+            divided_by(main_coupling),
+            main_coupling=main_coupling,
+            reference_main_coupling=0.2,
+        )
+        np.testing.assert_allclose(scaled.h_opt, reference, atol=1e-12)
+
+
+def _r4_main_pair(F1_ground, F_ground):
+    """An mF = 0 main pair of R(4) F1'=9/2 F'=4."""
+    ground = states.generate_coupled_states_X(
+        states.QuantumSelector(
+            electronic=states.ElectronicState.X,
+            J=4, F1=F1_ground, F=F_ground, mF=0, P=1, Ω=0,
+        )
+    )
+    excited = states.generate_coupled_states_B(
+        states.QuantumSelector(
+            electronic=states.ElectronicState.B, J=5, F1=9 / 2, F=4, mF=0, P=-1, Ω=1
+        )
+    )
+    return {
+        "ground_main": 1 * next(iter(ground)),
+        "excited_main": 1 * next(iter(excited)),
+    }
+
+
+# Weak at 150 V/cm, and pruned from the coupling matrix at 197 V/cm, just below the
+# field where its coupling changes sign.
+WEAK_PAIR = _r4_main_pair(9 / 2, 5)
+STRONG_PAIR = _r4_main_pair(7 / 2, 3)
+R4 = dict(
+    transition=transitions.OpticalTransition(
+        transitions.OpticalTransitionType.R, 4, 9 / 2, 4
+    ),
+    optical_polarization=couplings.polarization_Z,
+    magnetic_field=MAGNETIC_FIELD,
+)
+
+
+def _prepare_r4(
+    prepare=prepare_lindblad_safe_compact_interpolated_model,
+    *,
+    field_points=(150.0, 197.0),
+    **kwargs,
+):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = prepare(**R4, field_points=field_points, **kwargs)
+    return model, [
+        str(w.message) for w in caught if issubclass(w.category, WeakMainCouplingWarning)
+    ]
+
+
+@pytest.fixture(scope="module")
+def weak_pair_model():
+    return _prepare_r4(**WEAK_PAIR, master_field=150.0)
+
+
+def test_weak_pair_warns_only_at_the_reference_field(weak_pair_model):
+    model, messages = weak_pair_model
+    assert len(messages) == 1
+    assert "is weak" in messages[0] and "choosing another master_field" in messages[0]
+    norms = [np.linalg.norm(patch.bundle.h_opt) for patch in model.patches]
+    assert norms[1] == pytest.approx(norms[0], rel=0.02)
+
+
+def test_pruned_pair_at_the_reference_field_warns():
+    _, messages = _prepare_r4(**WEAK_PAIR, master_field=197.0, weak_main_fraction=0)
+    assert len(messages) == 1
+    assert "pruned" in messages[0] and "choosing another master_field" in messages[0]
+
+
+def test_other_interpolated_models_warn_at_every_field_point():
+    """Their Rabi rate refers to the main pair at each field point."""
+    _, messages = _prepare_r4(
+        prepare_interpolated_effective_model, **WEAK_PAIR, master_field=150.0
+    )
+    assert len(messages) == 2
+
+
+def test_weak_main_fraction_silences_an_intended_weak_pair():
+    model, messages = _prepare_r4(**WEAK_PAIR, master_field=150.0, weak_main_fraction=0)
+    assert messages == []
+    assert abs(model.reference_main_coupling) < 0.01
+
+
+def test_explicit_main_pair_changes_only_the_references(weak_pair_model):
+    """Same laser and molecule, so only the Rabi rate and detuning origins move."""
+    default, _ = weak_pair_model
+    model, messages = _prepare_r4(master_field=150.0, **STRONG_PAIR)
+    assert messages == []
+    assert abs(model.reference_main_coupling) > 0.5
+    # h_opt times the reference coupling is the coupling per unit laser field.
+    block = np.ix_(default.ground_indices, default.excited_indices)
+    for patch, default_patch in zip(model.patches, default.patches):
+        np.testing.assert_allclose(
+            np.linalg.norm(patch.bundle.h_opt[block])
+            * abs(model.reference_main_coupling),
+            np.linalg.norm(default_patch.bundle.h_opt[block])
+            * abs(default.reference_main_coupling),
+            rtol=1e-6,
+        )
+    # Another ground level, so the line frequency differs.
+    assert abs(model.common_omega_reference - default.common_omega_reference) > 1e3
+
+
+def test_main_pair_must_be_complete():
+    with pytest.raises(ValueError, match="both ground_main and excited_main"):
+        prepare_lindblad_safe_compact_interpolated_model(
+            **R4, field_points=(150.0, 197.0), ground_main=STRONG_PAIR["ground_main"]
+        )
+
+
+def test_line_shift_does_not_depend_on_the_main_pair():
+    """Also when the builder replaces a weak default pair at some field points only."""
+    shifts = []
+    for pair in ({}, STRONG_PAIR):
+        model, _ = _prepare_r4(field_points=(50.0, 200.0), master_field=50.0, **pair)
+        lines = []
+        for patch in model.patches:
+            energies = np.real(np.diag(patch.bundle.h_internal))
+            lines.append(
+                energies[model.excited_indices].mean()
+                - energies[model.ground_indices].mean()
+            )
+        shifts.append((lines[1] - lines[0]) / (2 * np.pi * 1e6))
+    assert abs(shifts[1]) > 0.1
+    assert shifts[0] == pytest.approx(shifts[1], abs=0.002)
+
+
+@pytest.mark.parametrize(
+    "vector, name", [([1, 0, 0], "X"), ([0, 1, 0], "Y"), ([1, 0, 1], "XZ")]
+)
+def test_other_polarizations_drive_the_model(vector, name):
+    """Their summed strength must match the separately calculated field grid."""
+    light = couplings.Polarization(
+        np.array(vector, dtype=np.complex128) / np.linalg.norm(vector), name=name
+    )
+    model = prepare_lindblad_safe_compact_interpolated_model(
+        field_points=FIELD_POINTS[:2],
+        transition=TRANSITION,
+        optical_polarization=light,
+        magnetic_field=MAGNETIC_FIELD,
+        master_field=FIELD_POINTS[0],
+    )
+    weights = {0: abs(light.vector[2]) ** 2}
+    weights[1] = weights[-1] = (1 - weights[0]) / 2
+    grid = transitions.build_optical_field_grid(1, max(FIELD_POINTS))
+    block = np.ix_(model.ground_indices, model.excited_indices)
+    for field_z, patch in zip(FIELD_POINTS, model.patches):
+        strength = sum(
+            component.strength * weights[component.q]
+            for component in grid.components(TRANSITION, field_z)
+            if component.upper.P == TRANSITION.P_excited
+        )
+        coupling = patch.bundle.h_opt[block] * abs(model.reference_main_coupling)
+        assert np.sum(np.abs(coupling) ** 2) == pytest.approx(strength, rel=5e-3)
