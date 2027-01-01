@@ -405,8 +405,9 @@ Capabilities that already exist — check here before building something new.
 - Defaults that are almost always right: `solver="dopri5"`,
   `hamiltonian_representation="decomposed"`, `backend="rust"`, `parallel=True`, and
   **no `execution_mode` argument**. `tsit5` is a reasonable alternative.
-- **For a static drive, use `solver="dense_eig"`.** "Static" means nothing in the problem
-  depends on time: constant Rabi rates and polarizations, no beam profile, no switching.
+- **For a static drive up to about 38 levels, use `solver="dense_eig"`.** "Static" means
+  nothing in the problem depends on time: constant Rabi rates and polarizations, no beam
+  profile, no switching.
   A 29-level, 380-point scan like the recipe's takes 1.1 to 1.3 s with `dense_eig` and
   `parallel=True` against 14 to 19 s for `dopri5` on 8 cores (16 logical), with photon
   numbers agreeing to 1.5e-11. It is a drop-in change: `dt`, `reltol` and `abstol` are
@@ -414,12 +415,19 @@ Capabilities that already exist — check here before building something new.
   to ~2 ns by stability (coherences oscillating at the detuning plus the B-state
   splittings), whatever the tolerance: `dopri5` takes ~46 000 steps per trajectory at
   `reltol=1e-7` and at `1e-4` alike.
-- `dense_eig` is not always faster. Its cost does not depend on the interaction time, while
+- **From 49 levels, use `dopri5` for static drives too**, unless the interaction lasts hundreds
+  of µs. The cost of `dense_eig` does not depend on the interaction time, while
   `dopri5` takes proportionally more steps. Measured with `parallel=True`, `dopri5` against
   `dense_eig`: 11 levels, 40 401 points, 20 µs, 1.4 vs 0.4 s; 17 levels, 5000 points, 2.0 vs
   0.4 s for 20 µs and 10 vs 0.4 s for 109 µs; 29 levels, 380 points, 4.0 vs 1.0 s and 19 vs
-  1.1 s; 38 levels, 200 points, 2.2 vs 3.0 s and 11 vs 2.7 s. Prefer `dopri5` only for large
-  systems (38 levels and up) over short interactions.
+  1.1 s; 38 levels, 200 points, 2.2 vs 3.0 s and 11 vs 2.7 s. 49 levels (R(3) F1'=7/2 F'=4),
+  32 points, 1.5 vs 21 s for 20 µs and 8.1 vs 21 s for 100 µs; 70 levels (rotational cooling,
+  frozen drive), 8 points, 1.9 vs 59 s and 9.6 vs 59 s. With one initial state per point the two
+  take equal time at an estimated 5 µs for 29 levels, 25 µs for 38, 270 to 470 µs for 49 and
+  600 µs for 70. What counts is the number of coordinates in the eigenvalue
+  problem, `active_dimension` with `collect_stats=True`: 296, 580, 2116 and 4356 here. Several
+  initial states per point favour `dense_eig`, which solves each point once. `dopri5` stops
+  after 100 000 steps, about 270 µs at 49 levels; raise `maxiters` beyond that.
 - **Check the tolerance when polarizations switch.** With square-wave microwave switching
   (rotational cooling, 200 µs) `reltol=1e-3` left 0.55% of the population outside J=0 where the
   converged answer is 0.17%. `reltol=1e-6, abstol=1e-8` is within 1.3e-5 at 4x the solve time.
@@ -521,8 +529,9 @@ Capabilities that already exist — check here before building something new.
 
 - `solver="dense_eig"` is an optional static-generator path in the usual single,
   batch and grid APIs. CPU decomposition is shared across initial states and
-  sample times. The default remains `dopri5`, but for static drives `dense_eig` is
-  several times faster; see the timings under Performance.
+  sample times. The default remains `dopri5`. For static drives up to about 38 levels
+  `dense_eig` is usually several times faster; from 49 levels it is usually slower. See the
+  timings under Performance.
 - It rejects direct/indirect runtime time dependence, terminal events, sampled
   quadrature, and singular/ill-conditioned eigenbases. ODE tolerances/timesteps
   do not control its accuracy.

@@ -132,7 +132,7 @@ Current full OBE solver choices:
 | `python_rk45` | Python/reference path | Python/reference RK45 implementation for correctness checks and debugging. |
 | `fixed_tsit5` | Optional batched CUDA solver | Prescribed fifth-order Tsitouras steps; explicit `dt`, no adaptive error control. |
 | `fixed_ck54` | Optional batched CUDA solver | Five-stage fourth-order low-storage Carpenter-Kennedy; explicit `dt`. |
-| `dense_eig` | Static-generator spectral propagation | CPU decomposition shared by all initial states and sample times; optional CUDA observable and full-density evaluation. |
+| `dense_eig` | Static-generator spectral propagation, up to about 38 levels | CPU decomposition shared by all initial states and sample times; optional CUDA observable and full-density evaluation. |
 | `dyson` | Time-dependent drives, up to about 30 levels | Tabulated Dyson-series steps shared by all initial states of a parameter point; error estimate from two step lengths. |
 
 Native Rust stiff/BDF solving is not implemented. Use `scipy_bdf` or
@@ -304,7 +304,8 @@ result.metadata["dyson_error_estimate"], result.metadata["dyson_step"]
   (1.7e-5 at both 79.2 and 39.6 ns in one cleanup case).
 - **When to use it.** Up to about 30 levels, above all with several initial states per parameter
   point. Batch rows with identical parameters are grouped automatically. For static drives use
-  `dense_eig`. For strong phase-modulated drives in large systems use `dopri5`.
+  `dense_eig`, or `dopri5` from 49 levels. For strong phase-modulated drives in large systems use
+  `dopri5`.
 - **Limits.** Switching conditions must be linear in time. Terminal events and sampled quadrature
   are not supported. A saved time that does not fall on a step costs one extra step computed from
   scratch, about 1-2 ms at 26 levels, unless the save times are regular and the drive has no
@@ -405,6 +406,19 @@ Measured on 8 cores (16 logical), against the previous process-based version and
 | 29 levels, 380 points, 109 µs | 2.7 s | 1.1 s | 19 s |
 | 38 levels, 200 points, 20 µs | 6.3 s | 3.0 s | 2.2 s |
 | 38 levels, 200 points, 109 µs | 6.3 s | 2.7 s | 11 s |
+| 49 levels, 32 points, 20 µs | not run | 21 s | 1.5 s |
+| 49 levels, 32 points, 100 µs | not run | 21 s | 8.1 s |
+| 70 levels, 8 points, 20 µs | not run | 59 s | 1.9 s |
+| 70 levels, 8 points, 100 µs | not run | 59 s | 9.6 s |
+
+**From 49 levels, use `dopri5` unless the interaction lasts hundreds of µs.** The cost of
+`dense_eig` does not depend on the interaction time but rises steeply with the number of
+coordinates in the eigenvalue problem: 296 at 29 levels, 580 at 38, 2116 at 49 and 4356 at 70
+(`active_dimension` in `factorizations`, with `collect_stats=True`). With one initial state per
+point, both solvers take equal time at an estimated 5 µs for 29 levels, 25 µs for 38, 270 to
+470 µs for 49 and 600 µs for 70. Several initial states per point favour
+`dense_eig`, which solves each point once. The 49-level system is R(3) F1'=7/2 F'=4, the 70-level
+one rotational cooling with a frozen drive.
 
 The 17- to 38-level "before" times include sending several points per task, which was never
 released on its own.
