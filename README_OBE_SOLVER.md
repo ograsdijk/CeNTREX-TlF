@@ -358,9 +358,10 @@ result.metadata["dyson_error_estimate"], result.metadata["dyson_step"]
   `dyson_step=40e-9` fixes the step and saves the trial solutions, but gives no error estimate:
   check it against a shorter step that is not a simple fraction of it. A fixed step that is too
   long fails with `dyson step too long` only when the drive is strong enough. Otherwise the result
-  looks normal: a step of one lifetime (100 ns) gave density errors of 2e-5 to 1e-3 for three-level
-  systems with Rabi rates of 0.6 to 4 decay rates. `metadata["dyson_error_estimate"]` is then NaN, and
-  `metadata["dyson_step"]` is the requested step, also where switches make all steps shorter.
+  looks normal: near resonance, a step of one lifetime (100 ns) gave density errors of 2e-5 to 1e-3
+  for three-level systems with Rabi rates of 0.6 to 4 decay rates. `metadata["dyson_error_estimate"]`
+  is then NaN, and `metadata["dyson_step"]` is the requested step, also where switches make all steps
+  shorter.
 - **The trace is not a check.** Each step is corrected to conserve it, so it stays 1 even when
   the populations are wrong.
 - **Narrow pulses.** A pulse much shorter than `t_span` can fall between all the times at which the
