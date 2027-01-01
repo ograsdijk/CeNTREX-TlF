@@ -337,6 +337,11 @@ Capabilities that already exist — check here before building something new.
 - **Field curves.** Stark and Zeeman energies vs field: `generate_uncoupled_hamiltonian_X_function`
   / `generate_coupled_hamiltonian_B_function` give `H_func(E, B)`; track state identity across
   fields with `reorder_evecs` or `find_exact_states`. Examples in `examples/hamiltonian/`.
+- **Effective models keep both excited parities, the OBE builders only one.** The prepare functions in
+  `effective_hamiltonian` default to `retain_opposite_parity_levels=True`, `generate_OBE_system_transitions`
+  to `False`; set them equal when comparing. Keeping both changes nothing at 0 V/cm, but at 200 V/cm it
+  changed the photon number by 1-3% on R(0), R(1) and
+  P(2) and by 9-16% on Q(1) F1'=3/2 with Z light. Other F' levels of the same F1' are still left out.
 - **Branching ratios and level diagrams.** `couplings.calculate_br`,
   `couplings.generate_br_dataframe`, `utils.plotting.plot_level_diagram`.
 - **Field-dressed X→B diagram for one optical transition.**

@@ -22,6 +22,12 @@
 
 - `parameter_scan` and `grid_scan` of the effective model accept the integral outputs, such as
   `output="photon_integral"` with `integral_weights`.
+- `retain_opposite_parity_levels` on the effective models' prepare functions and
+  `build_compact_reference_decomposed_bundle`, as on the OBE builders. It keeps the excited levels of
+  the opposite parity, which a static field mixes in and the laser then drives. On by default, so
+  results in a field change; `False` gives the earlier levels. The OBE builders still default to one
+  parity. For Q(1) F1'=3/2 F'=1 with Z light at 200 V/cm, 50 us at a Rabi rate of 2π x 1.56 MHz gives 0.324
+  photons with it and 0.278 without.
 - `weak_main_fraction`, `ground_main` and `excited_main` on the effective models' prepare functions
   and `build_compact_reference_decomposed_bundle`, to set the tolerance of the weak-main-coupling
   warning or choose the main pair.

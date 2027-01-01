@@ -164,6 +164,7 @@ def prepare_interpolated_effective_model(
     weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
     ground_main: states.CoupledState | None = None,
     excited_main: states.CoupledState | None = None,
+    retain_opposite_parity_levels: bool = True,
     _one_laser_intensity: bool = False,
 ) -> PreparedInterpolatedEffectiveHamiltonianModel:
     if interpolation_kind != "linear":
@@ -195,6 +196,7 @@ def prepare_interpolated_effective_model(
         E=master_electric,
         B=magnetic,
         use_omega_basis=False,
+        retain_opposite_parity_levels=retain_opposite_parity_levels,
     )
     b_parent_states = list(auto_reduced.B_hamiltonian.QN_construct)
     b_parent_j_values = np.unique([int(state.J) for state in b_parent_states]).astype(int)
@@ -234,6 +236,7 @@ def prepare_interpolated_effective_model(
                 weak_main_fraction=weak_main_fraction,
                 ground_main=ground_main,
                 excited_main=excited_main,
+                retain_opposite_parity_levels=retain_opposite_parity_levels,
             )
         patch_systems.append(system)
         patch_bundles.append(bundle)
@@ -407,6 +410,7 @@ def prepare_lindblad_safe_compact_interpolated_model(
     weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
     ground_main: states.CoupledState | None = None,
     excited_main: states.CoupledState | None = None,
+    retain_opposite_parity_levels: bool = True,
 ) -> PreparedLindbladSafeCompactInterpolatedHamiltonianModel:
     base_model = prepare_interpolated_effective_model(
         field_points=field_points,
@@ -420,6 +424,7 @@ def prepare_lindblad_safe_compact_interpolated_model(
         weak_main_fraction=weak_main_fraction,
         ground_main=ground_main,
         excited_main=excited_main,
+        retain_opposite_parity_levels=retain_opposite_parity_levels,
         _one_laser_intensity=True,
     )
     stored_frequencies = base_model.patch_transition_frequencies
@@ -441,6 +446,7 @@ def prepare_lindblad_safe_compact_interpolated_model(
                 weak_main_fraction=weak_main_fraction,
                 ground_main=ground_main,
                 excited_main=excited_main,
+                retain_opposite_parity_levels=retain_opposite_parity_levels,
             )
             rebuilt_couplings.append(complex(system.couplings[0].main_coupling))
             rebuilt_frequencies.append(
@@ -536,6 +542,7 @@ def prepare_instantaneous_interpolated_effective_model(
     weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
     ground_main: states.CoupledState | None = None,
     excited_main: states.CoupledState | None = None,
+    retain_opposite_parity_levels: bool = True,
 ) -> PreparedInstantaneousInterpolatedEffectiveHamiltonianModel:
     if len(field_points) < 2:
         raise ValueError(
@@ -566,6 +573,7 @@ def prepare_instantaneous_interpolated_effective_model(
         E=master_electric,
         B=magnetic,
         use_omega_basis=False,
+        retain_opposite_parity_levels=retain_opposite_parity_levels,
     )
     b_parent_states = list(auto_reduced.B_hamiltonian.QN_construct)
     b_parent_j_values = np.unique([int(state.J) for state in b_parent_states]).astype(int)
@@ -596,6 +604,7 @@ def prepare_instantaneous_interpolated_effective_model(
             weak_main_fraction=weak_main_fraction,
             ground_main=ground_main,
             excited_main=excited_main,
+            retain_opposite_parity_levels=retain_opposite_parity_levels,
         )
         patch_systems.append(system)
         patch_bundles.append(bundle)
