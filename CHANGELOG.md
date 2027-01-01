@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- State when `evolution_device="cuda"` helps `dense_eig`: on an RTX 5070 Ti it is slower than the
+  default CPU path for scans and faster for repeated density matrices from one solved point.
+
 ## 0.4.6
 
 Two new solvers, `dop853` and `dyson`, and a fix for optical couplings in

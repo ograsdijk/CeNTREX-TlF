@@ -564,7 +564,9 @@ hardware. Summary tables are in `README.md` under "Benchmarks".
   plus forward-only PyTorch projection. PyTorch is optional (`gpu` extra); full
   packed and complex density reconstruction can run on the GPU. Reusable
   propagators retain full-density factors on-device; `clear_cuda_cache()` releases
-  them. See README_OBE_SOLVER.md.
+  them. On an RTX 5070 Ti it was 1.7-25x slower than the default CPU path in six scans, and
+  3-4.5x faster for repeated `density_matrices` calls on one solved point. Other GPUs are
+  untested. See README_OBE_SOLVER.md.
 
 ## Sanity checks worth running
 
