@@ -332,6 +332,15 @@ Static drives, seconds for the whole scan, both with `simd_lanes="auto"`:
   0.7 to 1.1 ms in the static cases above instead of 0.2 to 0.4 ms. Raise `maxiters` beyond that.
 - **Short pulses and gates** can be stepped over, as with any adaptive solver, and the longer steps
   make that more likely. Split the integration at the pulse.
+- **Brief threshold crossings** can be missed too. Terminal events are checked at the ends of steps,
+  so a population that crosses the threshold and returns within one step does not stop the solve, or
+  stops it at a later crossing. `dop853` takes longer steps than `dopri5` and misses more: for
+  undamped resonant Rabi oscillations down to zero with the threshold at 0.05, 21 of 60 events at
+  `reltol=1e-4` and 1 of 60 at `1e-6`, against none with `dopri5`. Use `dopri5` or a tighter
+  tolerance when the population oscillates near the threshold.
+- **The tolerance applies to each step**, as with `dopri5`, and errors add up. In 400 random
+  three-level cases over 40 lifetimes the largest density error was about 30 times `reltol`, against
+  90 times for `dopri5`.
 
 ## Dyson-series solver for time-dependent drives
 
@@ -1173,6 +1182,10 @@ solves support `stop_event` only with `output_when="final"`; using an event with
 `output_when="saveat"` raises `ValueError`. For event batch/grid solves,
 `result.t` contains per-trajectory terminal or final times, and metadata includes
 per-trajectory `event_triggered` and `event_times` arrays.
+
+The adaptive solvers look for a sign change between the two ends of each step. A crossing that
+reverses within one step is missed without a warning, more often with the longer steps of `dop853`
+(see [DOP853 solver](#dop853-solver)).
 
 ## Batch Solving and Full OBE Scans
 
