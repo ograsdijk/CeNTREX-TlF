@@ -50,7 +50,14 @@ def test_generate_coupling_field_automatic():
     normalize_pol = True
 
     coupling = couplings.generate_coupling_field_automatic(
-        ground_states, excited_states, QN, H_rot, QN, V_ref, pol_vecs, normalize_pol
+        ground_states,
+        excited_states,
+        QN,
+        H_rot,
+        QN,
+        V_ref,
+        pol_vecs,
+        normalize_pol=normalize_pol,
     )
 
     assert np.allclose(coupling.main_coupling, (-0.33333333333333326 + 0j))

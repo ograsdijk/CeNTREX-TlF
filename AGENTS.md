@@ -262,6 +262,9 @@ Each of these produces plausible-looking but wrong output rather than an error.
   `weak_main_fraction` argument, which the OBE builders (`generate_OBE_system_transitions`,
   `setup_OBE_system_transitions`, `generate_OBE_system`, `setup_OBE_system`) pass through to
   `generate_coupling_field` and `generate_coupling_field_automatic`.
+  A main pair pruned from the coupling matrix, so not driven at all, warns whatever the value.
+  One value covers every transition in a build: with several, set it just below the intended
+  ratio instead of 0, which also hides the warning for the others.
 - **`B=[0,0,1e-5]` orders the ±mF states but does not make their eigenvectors
   well-determined.** At that field the Zeeman splitting of an mF=±1 pair is ~6e-8 MHz
   (0.37 rad/s) while `||H||₂` is ~5e11 rad/s, a relative gap of 7e-13 — only ~3000× machine

@@ -9,6 +9,7 @@ import sympy as smp
 
 from centrex_tlf import constants, hamiltonian, states
 from centrex_tlf import couplings as couplings_tlf
+from centrex_tlf.couplings.coupling_matrix import DEFAULT_WEAK_MAIN_FRACTION
 from centrex_tlf.couplings.utils_compact import (
     compact_coupling_field,
     insert_levels_coupling_field,
@@ -207,7 +208,7 @@ def _generate_couplings(
     QN: Sequence[states.CoupledState],
     V_ref_int: npt.NDArray[np.complex128],
     normalize_pol: bool,
-    weak_main_fraction: float = 1e-2,
+    weak_main_fraction: float,
 ) -> List[Any]:
     couplings = []
     for ts in transition_selectors:
@@ -262,7 +263,7 @@ def _build_obe_system(
     Γ: float,
     normalize_pol: bool,
     verbose: bool,
-    weak_main_fraction: float = 1e-2,
+    weak_main_fraction: float,
 ) -> OBESystem:
     logger = logging.getLogger(__name__)
 
@@ -453,7 +454,7 @@ def generate_OBE_system(
     normalize_pol: bool = False,
     Γ: float = hamiltonian.Γ,
     method: str | None = None,
-    weak_main_fraction: float = 1e-2,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
 ) -> OBESystem:
     """Convenience function for generating the symbolic OBE system of equations.
 
@@ -475,8 +476,11 @@ def generate_OBE_system(
         weak_main_fraction (float): Warn when |main_coupling| of a transition falls
                         below this fraction of the strongest element of its
                         coupling matrix. Lower it when a deliberately weak main
-                        pair is intended, or pass 0 to silence the check.
-                        Defaults to 1e-2.
+                        pair is intended, or pass 0 to silence the warning. A main
+                        pair that is pruned from the coupling matrix warns whatever
+                        the value. One value applies to every transition, so with
+                        several, prefer a value just below the intended ratio: 0
+                        also hides the warning for the others. Defaults to 1e-2.
 
     Returns:
         OBESystem: container holding the generated values
@@ -566,7 +570,7 @@ def generate_OBE_system_transitions(
     normalize_pol: bool = False,
     retain_opposite_parity_levels: bool = False,
     method: str | None = None,
-    weak_main_fraction: float = 1e-2,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
 ) -> OBESystem:
     """Convenience function for generating the symbolic OBE system of equations.
 
@@ -595,8 +599,11 @@ def generate_OBE_system_transitions(
         weak_main_fraction (float): Warn when |main_coupling| of a transition falls
                         below this fraction of the strongest element of its
                         coupling matrix. Lower it when a deliberately weak main
-                        pair is intended, or pass 0 to silence the check.
-                        Defaults to 1e-2.
+                        pair is intended, or pass 0 to silence the warning. A main
+                        pair that is pruned from the coupling matrix warns whatever
+                        the value. One value applies to every transition, so with
+                        several, prefer a value just below the intended ratio: 0
+                        also hides the warning for the others. Defaults to 1e-2.
 
     Returns:
         OBESystem: container holding the generated values
@@ -698,7 +705,7 @@ def setup_OBE_system(
     verbose: bool = False,
     normalize_pol: bool = False,
     method: str | None = None,
-    weak_main_fraction: float = 1e-2,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
 ):
     """Convenience function for generating the OBE system
 
@@ -785,7 +792,7 @@ def setup_OBE_system_transitions(
     Γ: float = hamiltonian.Γ,
     retain_opposite_parity_levels: bool = False,
     method: str | None = None,
-    weak_main_fraction: float = 1e-2,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
 ) -> OBESystem:
     """Convenience function for generating the OBE system
 

@@ -11,6 +11,13 @@
   pass 0 to silence the warning, when a deliberately weak main pair is intended; before, that
   was only possible by bypassing the builders.
 
+### Changed
+
+- `generate_coupling_field` always warns when the main pair was pruned from the coupling matrix, which
+  means the nominal main transition is not driven. `weak_main_fraction=0` used to hide that too; it
+  now only silences the warning about a weak main pair. It also warns when every coupling was pruned.
+- A negative or `nan` `weak_main_fraction` raises a `ValueError` instead of turning the warning off.
+
 ### Documentation
 
 - State when `evolution_device="cuda"` helps `dense_eig`: on an RTX 5070 Ti it is slower than the

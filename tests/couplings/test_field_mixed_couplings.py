@@ -214,6 +214,29 @@ def test_weak_main_coupling_warns():
         _coupling_field(selector, H)
 
 
+@pytest.mark.parametrize("weak_main_fraction", [0.0, 1e-2])
+def test_pruned_main_coupling_warns_whatever_the_weak_fraction(weak_main_fraction):
+    """A main pair pruned from the coupling matrix is not driven, which must stay visible
+    when the weak-main warning is turned off."""
+    selector = _selectors(*_forbidden_main_states())[0]
+    H = hamiltonian.generate_reduced_hamiltonian_transitions(
+        [TRANSITION], E=np.array([0.0, 0.0, 200.0]), B=B_SMALL
+    )
+
+    # At 200 V/cm this pair is well above both weak fractions, so only the pruning, forced
+    # here with a large relative_coupling, can trigger the warning.
+    with pytest.warns(UserWarning, match="been pruned") as caught:
+        field = _coupling_field(
+            selector, H, weak_main_fraction=weak_main_fraction, relative_coupling=0.9
+        )
+    assert len(caught) == 1
+    # Turning off the weak-main warning would not help, so it must not be suggested.
+    assert "weak_main_fraction" not in str(caught[0].message)
+
+    ground, excited = H.QN.index(field.ground_main), H.QN.index(field.excited_main)
+    assert field.fields[0].field[ground, excited] == 0
+
+
 def _weak_main_warnings(caught):
     return [w for w in caught if "main coupling" in str(w.message)]
 
@@ -485,3 +508,25 @@ def test_automatic_main_selection_falls_back_to_field_mixed_pairs():
     )
     assert g[g_idx].largest.mF == 0
     np.testing.assert_allclose(me(g[g_idx], e[e_idx]), best_mF0, rtol=1e-6)
+
+
+def _coupling_field_200(**kwargs):
+    selector = _selectors(*_forbidden_main_states())[0]
+    H = hamiltonian.generate_reduced_hamiltonian_transitions(
+        [TRANSITION], E=np.array([0.0, 0.0, 200.0]), B=B_SMALL
+    )
+    return _coupling_field(selector, H, **kwargs)
+
+
+def test_fully_pruned_coupling_matrix_warns():
+    """With every coupling pruned nothing is driven, also when weak mains are silenced."""
+    with pytest.warns(UserWarning, match="every coupling has been pruned") as caught:
+        field = _coupling_field_200(absolute_coupling=1.0, weak_main_fraction=0.0)
+    assert len(caught) == 1
+    assert not np.any(field.fields[0].field)
+
+
+@pytest.mark.parametrize("value", [-1.0, float("nan")])
+def test_invalid_weak_main_fraction_raises(value):
+    with pytest.raises(ValueError, match="weak_main_fraction must be zero or positive"):
+        _coupling_field_200(weak_main_fraction=value)
