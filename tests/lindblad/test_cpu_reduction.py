@@ -49,7 +49,7 @@ def check(ref, got, count):
     np.testing.assert_allclose(values(got), values(ref), rtol=2e-11, atol=2e-12)
 
 
-@pytest.mark.parametrize("solver", ["dopri5", "tsit5"])
+@pytest.mark.parametrize("solver", ["dopri5", "tsit5", "dop853"])
 @pytest.mark.parametrize(
     "output",
     [
@@ -237,7 +237,7 @@ def test_independent_master_equation(seed):
         rhs, (0.0, 1.3), rho.ravel(), t_eval=times, method="DOP853", atol=1e-14, rtol=1e-12
     )
     assert ref.success
-    for solver in ["dopri5", "tsit5"]:
+    for solver in ["dopri5", "tsit5", "dop853"]:
         opt = dict(
             solver=solver, saveat=times, dt=0.1, abstol=1e-12, reltol=1e-10, collect_stats=True
         )
@@ -250,7 +250,7 @@ def test_independent_master_equation(seed):
         np.testing.assert_allclose(r.trace(axis1=1, axis2=2), 1.0, rtol=0, atol=1e-13)
 
 
-@pytest.mark.parametrize("solver", ["dopri5", "tsit5"])
+@pytest.mark.parametrize("solver", ["dopri5", "tsit5", "dop853"])
 @pytest.mark.parametrize("lanes", [2, 4, 8])
 @pytest.mark.parametrize(
     "output",

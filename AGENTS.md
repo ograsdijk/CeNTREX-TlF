@@ -405,6 +405,11 @@ Capabilities that already exist — check here before building something new.
 - Defaults that are almost always right: `solver="dopri5"`,
   `hamiltonian_representation="decomposed"`, `backend="rust"`, `parallel=True`, and
   **no `execution_mode` argument**. `tsit5` is a reasonable alternative.
+- **For time-dependent drives with smooth beam passes, prefer `solver="dop853"` with
+  `simd_lanes="auto"`.** Same options as `dopri5`, 1.3-1.8x faster at the same tolerance on R(0),
+  Q(1), P(2), R(2) and R(3), with smaller errors. No gain for state cleanup 1, about 10% slower for
+  rotational cooling (switching): keep `dopri5` there. No adjoint. Its steps are
+  3-4 times longer in practice, for twice the evaluations per step.
 - **For a static drive, use `solver="dense_eig"`.** "Static" means nothing in the problem
   depends on time: constant Rabi rates and polarizations, no beam profile, no switching.
   A 29-level, 380-point scan like the recipe's takes 1.1 to 1.3 s with `dense_eig` and
@@ -433,8 +438,8 @@ Capabilities that already exist — check here before building something new.
   (`grid_scan(..., rho0=None, rho0_batch=...)`): one parameter point takes 0.04 s for 1
   or for 1000 initial states and 0.8 s for 20 000. A parameter point costs 15–35 ms
   depending on how much of the level structure the initial states populate.
-- For CPU `dopri5`/`tsit5` detuning or initial-state scans, `simd_lanes="auto"` groups four
-  rows at a time when that should be faster (1.1-1.5x with at least `4 * threads` rows) and
+- For CPU `dopri5`/`tsit5`/`dop853` detuning or initial-state scans, `simd_lanes="auto"` groups four
+  rows at a time when that should be faster (1.1-2.5x with at least `4 * threads` rows) and
   otherwise steps independently. `metadata["simd_lanes"]` records the choice. Default is 1.
   When setting `simd_lanes=4` by hand, also set `density_reduction="on"`; without it grouped
   solves run at about half speed.

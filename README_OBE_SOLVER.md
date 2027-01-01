@@ -125,6 +125,7 @@ Current full OBE solver choices:
 | Solver | Status | Typical role |
 | --- | --- | --- |
 | `dopri5` | Recommended Rust solver | Custom Rust Dormand-Prince 5(4). Usually the first solver to try. |
+| `dop853` | Faster Rust alternative for fast coherences | Custom Rust Dormand-Prince 8(5,3). Usually 1.3 to 1.9x faster than `dopri5` and more accurate; not for frequent switching. See [DOP853 solver](#dop853-solver). |
 | `tsit5` | Recommended Rust alternative | Custom Rust Tsitouras 5(4). Useful for comparison and sometimes competitive for final-only outputs. |
 | `scipy_rk45` | SciPy RK45 path | SciPy RK45 using Rust matrix RHS callback. |
 | `scipy_bdf` | Stiff fallback | SciPy BDF using Rust packed RHS and optional exact sparse Jacobian path. |
@@ -268,6 +269,59 @@ dependent objectives, sampled density output and automatic discovery of
 discontinuities are not supported. The benchmark prototype's speedups do not
 establish the new native implementation's performance on every workload.
 Existing forward defaults and output routing remain unchanged.
+
+## DOP853 solver
+
+`solver="dop853"` is a drop-in alternative to `dopri5` on the CPU:
+
+```python
+result = lindblad.grid_scan(
+    prepared, rho0, t_span, scan={"detuning": detunings},
+    solver="dop853", reltol=1e-6, abstol=1e-8, dt=2e-9, simd_lanes="auto",
+)
+```
+
+The steps of an explicit solver are limited by stability: the detunings and level splittings make
+coherences oscillate fast, whatever the tolerance. A `dop853` step costs 12 right-hand-side
+evaluations instead of 6, but the stable step is about 3 to 4 times longer. That saves a quarter to
+a third of the evaluations in the scans below. Its higher order also makes it more accurate at the same tolerance, and
+tighter tolerances cost little.
+
+It supports everything `dopri5` does (all outputs, save times, terminal events, `density_reduction`,
+`simd_lanes`) except adjoint responses. The effective-Hamiltonian solvers accept it too. Each interval between steps that contains save times costs
+three extra evaluations.
+
+Time-dependent drives, `reltol=1e-6, abstol=1e-8`, one initial state per point, 16 threads. Speed is
+relative to `dopri5` with `simd_lanes=1`. The first five systems have smooth
+Gaussian passes. State cleanup 1 has beam passes with X/Z switching, rotational cooling phase
+modulation and polarization switching. Errors are the
+largest in any density-matrix entry at 21 times, in groups of four.
+
+| System | Levels | `dopri5`, `"auto"` | `dop853`, `"auto"` | Error, `dopri5` | Error, `dop853` |
+|---|---|---|---|---|---|
+| R(0) F1'=3/2 F'=2 | 10 | 2.5x | 3.3x | 3.9e-7 | 1.2e-7 |
+| Q(1) F1'=1/2 F'=0 | 17 | 2.0x | 3.1x | 8.4e-7 | 7.3e-7 |
+| P(2) F1'=3/2 F'=1 | 29 | 1.6x | 2.8x | 6.2e-6 | 5.7e-7 |
+| R(2) F1'=7/2 F'=3 | 38 | 1.8x | 2.6x | 3.5e-6 | 1.4e-6 |
+| R(3) F1'=7/2 F'=4 | 49 | not grouped | 1.5x, not grouped | 1.3e-5 | 2.4e-6 |
+| State cleanup 1 | 26 | not grouped | 1.0x, not grouped | 1.1e-5 | 1.7e-6 |
+| Rotational cooling | 70 | not grouped | 0.9x, not grouped | 2.9e-5 | 4.7e-6 |
+
+Static drives, seconds for the whole scan, both with `simd_lanes="auto"`:
+
+| System | Points | `dopri5`, 20 µs | `dop853`, 20 µs | `dopri5`, 100 µs | `dop853`, 100 µs |
+|---|---|---|---|---|---|
+| P(2), 29 levels | 128 | 0.71 | 0.36 | 3.4 | 1.8 |
+| R(2), 38 levels | 64 | 0.44 | 0.25 | 2.0 | 1.3 |
+| R(3), 49 levels | 32 | 1.5 | 0.95 | 8.2 | 4.8 |
+| Rotational cooling, frozen drive, 70 levels | 8 | 1.8 | 1.3 | 9.9 | 5.8 |
+
+- **When to keep `dopri5`.** Rotational cooling and other drives with frequent switching. There, and
+  for state cleanup 1, accuracy limits part of the steps and the longer stable step does not help.
+- **Long interactions.** `maxiters=100_000` lasts about three times as long as with `dopri5`: roughly
+  0.7 to 1.1 ms in the static cases above instead of 0.2 to 0.4 ms. Raise `maxiters` beyond that.
+- **Short pulses and gates** can be stepped over, as with any adaptive solver, and the longer steps
+  make that more likely. Split the integration at the pulse.
 
 ## Dyson-series solver for time-dependent drives
 
@@ -1114,7 +1168,7 @@ batch = solve_lindblad_batch(
 ```
 
 Leave `execution_mode` at its default. Grouping requires the structured CPU
-mode, a plan resolving to `avx2_fma`, and `dopri5` or `tsit5`. It supports
+mode, a plan resolving to `avx2_fma`, and `dopri5`, `tsit5` or `dop853`. It supports
 the usual batch outputs, including selected coherences and integrals.
 Stop events are unsupported. There is no per-system compilation.
 
@@ -1162,7 +1216,7 @@ independently otherwise:
 - `density_reduction` is not `"off"`. With `"auto"`, at least half of the
   density must be omissible, the same rule as for independent stepping.
 - Every initial state is compatible with that reduction.
-- The solve is one that supports grouping: `dopri5` or `tsit5`, the default
+- The solve is one that supports grouping: `dopri5`, `tsit5` or `dop853`, the default
   execution mode, an AVX2/FMA CPU and no stop event.
 
 In 22 timed cases on the same three systems and 1, 8 or 16 threads, the 19
@@ -1456,7 +1510,8 @@ to use blocks.
 
 The Rust DOPRI5 and Tsit5 solvers use AVX2 for RK stage arithmetic and
 single-trajectory error estimation when available, with scalar tails and
-fallback. They retain the scalar summation order. This is independent of
+fallback. They retain the scalar summation order. DOP853 uses AVX2 and FMA,
+so its results can differ at rounding level between CPUs. This is independent of
 trajectory grouping with `simd_lanes`.
 
 `solve_lindblad`, `solve_lindblad_batch` and the scan helpers accept
@@ -1469,7 +1524,7 @@ trajectory grouping with `simd_lanes`.
 | `"on"` | Require the block algorithm even if few or no coordinates can be omitted. Reject incompatible solves or initial states. |
 
 Block evolution requires the default packed D+S+U execution mode, a resolved
-`avx2_fma` kernel, DOPRI5 or Tsit5 and no terminal event.
+`avx2_fma` kernel, DOPRI5, Tsit5 or DOP853 and no terminal event.
 Independent trajectories can run in parallel. To check dispatch, pass
 `collect_stats=True` and inspect `result.solver_stats["reduced_trajectories"]`.
 CUDA has its own setting, `CudaSolverOptions(density_reduction=...)`.

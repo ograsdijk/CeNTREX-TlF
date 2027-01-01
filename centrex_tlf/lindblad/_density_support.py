@@ -10,8 +10,8 @@ import numpy as np
 def validate_density_reduction(value: str, solver: str, device: str) -> None:
     if value not in ("auto", "on", "off"):
         raise ValueError("density_reduction must be 'auto', 'on' or 'off'")
-    if value == "on" and (device != "cpu" or solver not in ("dopri5", "tsit5")):
-        raise ValueError("density_reduction='on' requires CPU dopri5 or tsit5")
+    if value == "on" and (device != "cpu" or solver not in ("dopri5", "tsit5", "dop853")):
+        raise ValueError("density_reduction='on' requires CPU dopri5, tsit5 or dop853")
 
 
 def reachable_upper(prepared: Any, packed: np.ndarray, model: tuple) -> np.ndarray:

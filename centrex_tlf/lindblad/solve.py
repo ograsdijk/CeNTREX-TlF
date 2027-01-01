@@ -556,7 +556,7 @@ def solve_lindblad(
     density_reduction="auto" uses exact independent Hamiltonian blocks
     when at least half the density coordinates can be omitted. Set "off"
     to disable or "on" to require the block algorithm. This applies to
-    structured Rust CPU DOPRI5/Tsit5 with AVX2/FMA, one lane and no event.
+    structured Rust CPU DOPRI5, Tsit5 and DOP853 with AVX2/FMA, one lane and no event.
     Cross-block initial coherences require the full algorithm.
 
     ``solver="dyson"`` suits time-dependent drives; see
@@ -688,6 +688,7 @@ def solve_lindblad(
     if solver not in {
         "dopri5",
         "tsit5",
+        "dop853",
         "fixed_dopri5",
         "fixed_rk2",
         "fixed_rk4",
@@ -697,7 +698,7 @@ def solve_lindblad(
         "python_rk45",
     }:
         raise NotImplementedError(
-            "supported solvers are 'dopri5', 'tsit5', 'fixed_dopri5', "
+            "supported solvers are 'dopri5', 'tsit5', 'dop853', 'fixed_dopri5', "
             "'fixed_rk2', 'fixed_rk4', 'scipy_rk45', 'scipy_bdf', "
             "'scipy_radau', and 'python_rk45'"
         )
@@ -739,7 +740,7 @@ def solve_lindblad(
         raise ValueError("integral_method must be 'solver' or 'sampled'")
     if output in mixed_outputs and integral_method != "solver":
         raise ValueError("output='full_and_integral' requires integral_method='solver'")
-    if output in mixed_outputs and solver not in {"dopri5", "tsit5"}:
+    if output in mixed_outputs and solver not in {"dopri5", "tsit5", "dop853"}:
         raise ValueError("output='full_and_integral' currently supports only adaptive Rust solvers")
     if integral_saveat is not None and output not in integral_outputs:
         raise ValueError("integral_saveat is only valid with an integral output")
@@ -750,6 +751,7 @@ def solve_lindblad(
     rust_reduced_output_solvers = {
         "dopri5",
         "tsit5",
+        "dop853",
         "fixed_dopri5",
         "fixed_rk2",
         "fixed_rk4",

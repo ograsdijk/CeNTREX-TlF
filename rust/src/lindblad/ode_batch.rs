@@ -343,14 +343,16 @@ pub fn solve_batch_ode(
     if simd_lanes != 1 {
         // Zero selects four lanes when grouping is expected to pay off.
         let auto = simd_lanes == 0;
-        let supported = matches!(solver, OdeSolver::Dopri5 | OdeSolver::Tsit5)
-            && execution_mode
-                == ExecutionMode::ExperimentalStructuredSparseDenseDiagSoaSingleUnpack
+        let supported = matches!(
+            solver,
+            OdeSolver::Dopri5 | OdeSolver::Tsit5 | OdeSolver::Dop853
+        ) && execution_mode
+            == ExecutionMode::ExperimentalStructuredSparseDenseDiagSoaSingleUnpack
             && stop_event.is_none()
             && integral_method != IntegralMethod::Sampled
             && options.saveat.is_some();
         if !supported && !auto {
-            return Err("simd_lanes requires a shared structured CPU plan, dopri5 or tsit5, fixed output times, and no events".into());
+            return Err("simd_lanes requires a shared structured CPU plan, dopri5, tsit5 or dop853, fixed output times, and no events".into());
         }
         let mut batch = lanes::Batch {
             slots: parameter_slot_indices,

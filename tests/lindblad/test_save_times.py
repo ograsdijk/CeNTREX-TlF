@@ -20,7 +20,7 @@ def prepared():
     return lb.prepare_lindblad_problem(system, {"a": 1e6})
 
 
-@pytest.mark.parametrize("solver", ["dopri5", "tsit5"])
+@pytest.mark.parametrize("solver", ["dopri5", "tsit5", "dop853"])
 @pytest.mark.parametrize("start", [0.0, 0.25])
 @pytest.mark.parametrize("first_ns", [0, 1, 20])
 @pytest.mark.parametrize("kind", ["single", "batch", "grid"])

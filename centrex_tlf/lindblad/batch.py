@@ -196,10 +196,14 @@ def solve_lindblad_batch(
     density_reduction="auto" uses exact independent Hamiltonian blocks
     when at least half the density coordinates can be omitted. Set "off"
     to disable or "on" to require the block algorithm. This applies to
-    structured Rust CPU DOPRI5/Tsit5 with AVX2/FMA and no event.
+    structured Rust CPU DOPRI5, Tsit5 and DOP853 with AVX2/FMA and no event.
     With multiple SIMD lanes only "on" enables reduction, and every
     initial state in the batch must be compatible.
     Cross-block initial coherences require the full algorithm.
+
+    ``solver="dop853"`` is an adaptive eighth-order explicit method with the same
+    options and outputs as ``"dopri5"``. Where fast coherences limit the step it needs
+    fewer right-hand-side evaluations.
 
     ``solver="dyson"`` integrates time-dependent drives with tabulated
     Dyson-series steps that treat detunings and level splittings exactly. It is
@@ -223,7 +227,7 @@ def solve_lindblad_batch(
         # The native value 0 decides per batch; unsupported solves stay independent.
         simd_lanes = int(
             evolution_device != "cpu"
-            or solver not in {"dopri5", "tsit5"}
+            or solver not in {"dopri5", "tsit5", "dop853"}
             or execution_mode != DEFAULT_CPU_EXECUTION_MODE
             or stop_event is not None
         )
@@ -236,11 +240,11 @@ def solve_lindblad_batch(
     if simd_lanes != 1:
         if (
             evolution_device != "cpu"
-            or solver not in {"dopri5", "tsit5"}
+            or solver not in {"dopri5", "tsit5", "dop853"}
             or execution_mode != DEFAULT_CPU_EXECUTION_MODE
         ):
             raise ValueError(
-                "simd_lanes requires CPU dopri5 or tsit5 with the default structured mode"
+                "simd_lanes requires CPU dopri5, tsit5 or dop853 with the default structured mode"
             )
         if stop_event is not None:
             raise ValueError("simd_lanes does not support stop_event")
@@ -350,10 +354,10 @@ def solve_lindblad_batch(
     if prepared.rust_plan is None:
         raise RuntimeError("solve_lindblad_batch requires a Rust prepared plan")
     prepared.check_execution_mode(execution_mode)
-    rust_solvers = {"dopri5", "tsit5", "fixed_dopri5", "fixed_rk2", "fixed_rk4"}
+    rust_solvers = {"dopri5", "tsit5", "dop853", "fixed_dopri5", "fixed_rk2", "fixed_rk4"}
     if solver not in rust_solvers:
         raise NotImplementedError(
-            "batch solving currently supports 'dopri5', 'tsit5', 'fixed_dopri5', "
+            "batch solving currently supports 'dopri5', 'tsit5', 'dop853', 'fixed_dopri5', "
             "'fixed_rk2', and 'fixed_rk4'"
         )
     integral_outputs = INTEGRAL_OUTPUTS
@@ -380,7 +384,7 @@ def solve_lindblad_batch(
         raise ValueError("integral_method must be 'solver' or 'sampled'")
     if output in mixed_outputs and integral_method != "solver":
         raise ValueError("output='full_and_integral' requires integral_method='solver'")
-    if output in mixed_outputs and solver not in {"dopri5", "tsit5"}:
+    if output in mixed_outputs and solver not in {"dopri5", "tsit5", "dop853"}:
         raise ValueError("output='full_and_integral' currently supports only adaptive Rust solvers")
     if integral_saveat is not None and output not in integral_outputs:
         raise ValueError("integral_saveat is only valid with an integral output")
@@ -714,10 +718,10 @@ def grid_scan(
     if prepared.rust_plan is None:
         raise RuntimeError("grid_scan requires a Rust prepared plan")
     prepared.check_execution_mode(execution_mode)
-    rust_solvers = {"dopri5", "tsit5", "fixed_dopri5", "fixed_rk2", "fixed_rk4"}
+    rust_solvers = {"dopri5", "tsit5", "dop853", "fixed_dopri5", "fixed_rk2", "fixed_rk4"}
     if solver not in rust_solvers:
         raise NotImplementedError(
-            "grid_scan currently supports 'dopri5', 'tsit5', 'fixed_dopri5', 'fixed_rk2', "
+            "grid_scan currently supports 'dopri5', 'tsit5', 'dop853', 'fixed_dopri5', 'fixed_rk2', "
             "and 'fixed_rk4'"
         )
     integral_outputs = INTEGRAL_OUTPUTS
