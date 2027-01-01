@@ -26,6 +26,7 @@ def build_compact_reference_decomposed_bundle(
     weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
     ground_main: states.CoupledState | None = None,
     excited_main: states.CoupledState | None = None,
+    retain_opposite_parity_levels: bool = True,
 ) -> tuple[lindblad.utils_setup.OBESystem, OperatorBundle]:
     electric = _as_field_vector(electric_field)
     magnetic = _as_field_vector(magnetic_field)
@@ -44,6 +45,7 @@ def build_compact_reference_decomposed_bundle(
         B=magnetic,
         qn_compact=True,
         weak_main_fraction=weak_main_fraction,
+        retain_opposite_parity_levels=retain_opposite_parity_levels,
     )
 
     symbols = list(system.H_symbolic.free_symbols)

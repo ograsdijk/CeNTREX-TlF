@@ -239,13 +239,12 @@ def test_constant_rabi_rate_means_constant_laser_field(safe_model):
     compared because the fixed basis mixes levels within the manifolds.
     """
     grid = transitions.build_optical_field_grid(1, max(FIELD_POINTS))
-    parity = TRANSITION.P_excited
     strengths = np.array(
         [
             sum(
                 component.strength
                 for component in grid.components(TRANSITION, field_z)
-                if component.q == 0 and component.upper.P == parity
+                if component.q == 0
             )
             for field_z in FIELD_POINTS
         ]
@@ -431,7 +430,6 @@ def test_other_polarizations_drive_the_model(vector, name):
         strength = sum(
             component.strength * weights[component.q]
             for component in grid.components(TRANSITION, field_z)
-            if component.upper.P == TRANSITION.P_excited
         )
         coupling = patch.bundle.h_opt[block] * abs(model.reference_main_coupling)
         assert np.sum(np.abs(coupling) ** 2) == pytest.approx(strength, rel=5e-3)
