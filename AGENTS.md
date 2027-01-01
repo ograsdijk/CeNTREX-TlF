@@ -438,8 +438,16 @@ Capabilities that already exist — check here before building something new.
   otherwise steps independently. `metadata["simd_lanes"]` records the choice. Default is 1.
   When setting `simd_lanes=4` by hand, also set `density_reduction="on"`; without it grouped
   solves run at about half speed.
-- Keep `dopri5` for anything time-dependent, for terminal events and for sampled
-  quadrature; `dense_eig` rejects those. An implicit (Radau) solver was investigated
+- **For a time-dependent drive on up to about 30 levels, try `solver="dyson"`**, above all with
+  several initial states per parameter point (`grid_scan(..., rho0=None, rho0_batch=...)`, or
+  batch rows with equal parameters). State cleanup 1, 1020 trajectories (85 points x 12 states):
+  19 s with its default step choice, 10 s at `dyson_step=40e-9`, against 36 to 62 s on an RTX
+  5070 Ti. `abstol + reltol` bounds the change when the step is shortened, which
+  estimates the error but is not a strict bound (up to 14x seen for splittings above ~10 decay rates); it is in
+  `result.metadata["dyson_error_estimate"]`. `dt` is ignored, and a fixed `dyson_step` gives no
+  error estimate. It is slower than `dopri5` for rotational cooling (70 levels, phase modulation).
+- Keep `dopri5` for other time-dependent problems, for terminal events and for sampled
+  quadrature; `dense_eig` rejects all of those, `dyson` the last two. An implicit (Radau) solver was investigated
   for that case and is not worth building: on multipass Gaussian profiles with
   sinusoidal polarization switching it does not beat `dopri5`. Measurements are in
   `benchmarks/RUST_IMPLICIT_SOLVER_PLAN.md`.

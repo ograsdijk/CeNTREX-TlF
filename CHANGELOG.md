@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- `solver="dyson"` for time-dependent drives in `solve_lindblad`, `solve_lindblad_batch` and
+  `grid_scan`. It tabulates propagators over steps of tens of nanoseconds, treats detunings and
+  level splittings exactly, and shares each step between initial states with equal parameters. The
+  step is chosen from `abstol + reltol` or fixed with `dyson_step`. Defaults are unchanged. See
+  "Dyson-series solver" in `README_OBE_SOLVER.md` for timings and limits. Requires a rebuilt
+  extension.
+
 ### Fixed
 
 - Optical couplings are correct when a static electric or magnetic field has a y component, such

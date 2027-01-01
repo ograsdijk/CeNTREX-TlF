@@ -152,6 +152,7 @@ def solve_lindblad_batch(
     dense_session: Any = None,
     cuda_options: Any = None,
     cuda_session: Any = None,
+    dyson_step: float | None = None,
 ) -> LindbladBatchResult:
     """Solve a batch of Lindblad trajectories.
 
@@ -199,8 +200,18 @@ def solve_lindblad_batch(
     With multiple SIMD lanes only "on" enables reduction, and every
     initial state in the batch must be compatible.
     Cross-block initial coherences require the full algorithm.
+
+    ``solver="dyson"`` integrates time-dependent drives with tabulated
+    Dyson-series steps that treat detunings and level splittings exactly. It is
+    fastest when several initial states share each parameter point. Its step is
+    shortened until no density-matrix entry changes by more than ``abstol + reltol``;
+    ``metadata["dyson_error_estimate"]`` and ``metadata["dyson_step"]`` record the
+    outcome. The estimate is not a strict bound. ``dyson_step`` fixes the longest
+    step in seconds instead, without an error estimate. ``dt`` is ignored.
     """
     validate_density_reduction(density_reduction, solver, evolution_device)
+    if dyson_step is not None and solver != "dyson":
+        raise ValueError("dyson_step applies only to solver='dyson'")
     if execution_mode is None:
         execution_mode = (
             "expanded_sparse"
@@ -306,6 +317,35 @@ def solve_lindblad_batch(
     ):
         raise ValueError(
             "dense_session, evolution_device, gpu_batch_size and profile_startup apply only to solver='dense_eig'"
+        )
+    if solver == "dyson":
+        from .dyson import _solve_dyson_batch
+
+        if not dense_output and output_when == "saveat":
+            raise ValueError("dense_output=False is only supported with output_when='final'")
+        return _solve_dyson_batch(
+            prepared,
+            rho0_batch,
+            t_span,
+            parameter_batch=parameter_batch,
+            parameter_slots=parameter_slots,
+            saveat=saveat,
+            save_start=save_start,
+            output=output,
+            output_indices=output_indices,
+            output_when=output_when,
+            integral_weights=integral_weights,
+            integral_method=integral_method,
+            integral_saveat=integral_saveat,
+            stop_event=stop_event,
+            abstol=abstol,
+            reltol=reltol,
+            maxiters=maxiters,
+            dyson_step=dyson_step,
+            collect_stats=collect_stats,
+            parallel=parallel,
+            threads=threads,
+            metadata=metadata,
         )
     if prepared.rust_plan is None:
         raise RuntimeError("solve_lindblad_batch requires a Rust prepared plan")
@@ -576,6 +616,9 @@ def grid_scan(
     default and ``saveat`` only controls returned cumulative-integral samples;
     pass ``integral_method="sampled"`` with ``integral_saveat`` to choose a
     separate trapezoidal integration grid.
+
+    ``solver="dyson"`` and ``solver="dense_eig"`` also accept ``rho0=None``
+    with ``rho0_batch`` to solve several initial states at every grid point.
     """
     if kwargs.get("cuda_session") is not None and (
         kwargs.get("evolution_device") != "cuda" or kwargs.get("solver") == "dense_eig"
@@ -588,7 +631,8 @@ def grid_scan(
     if not scan:
         raise ValueError("scan must contain at least one parameter")
     if kwargs.get("simd_lanes") == "auto" and (
-        kwargs.get("evolution_device", "cpu") != "cpu" or kwargs.get("solver") == "dense_eig"
+        kwargs.get("evolution_device", "cpu") != "cpu"
+        or kwargs.get("solver") in {"dense_eig", "dyson"}
     ):
         kwargs.pop("simd_lanes")
     if kwargs.get("simd_lanes", 1) != 1:
@@ -614,6 +658,16 @@ def grid_scan(
         for unused in ("abstol", "reltol", "dt", "maxiters", "use_split_input_rhs"):
             kwargs.pop(unused, None)
         return _dense_grid_scan(prepared, rho0, t_span, scan, kwargs)
+    if kwargs.get("solver") == "dyson" and kwargs.get("evolution_device", "cpu") == "cpu":
+        from .dyson import _dyson_grid_scan
+
+        for unused in ("solver", "evolution_device", "execution_mode", "dt", "use_split_input_rhs"):
+            kwargs.pop(unused, None)
+        if not kwargs.pop("dense_output", True) and kwargs.get("output_when") == "saveat":
+            raise ValueError("dense_output=False is only supported with output_when='final'")
+        return _dyson_grid_scan(prepared, rho0, t_span, scan, kwargs)
+    if kwargs.pop("dyson_step", None) is not None:
+        raise ValueError("dyson_step applies only to solver='dyson'")
     parameter_slots = list(scan)
     parameter_slot_names = _parameter_slot_names(parameter_slots)
     axes = [np.asarray(values, dtype=np.complex128).reshape(-1) for values in scan.values()]
