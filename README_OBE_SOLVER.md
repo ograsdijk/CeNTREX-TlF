@@ -628,12 +628,27 @@ PyTorch is imported only when CUDA is requested. Install the optional
 machine. Missing PyTorch or unavailable CUDA raises a clear error before worker
 launch; CPU-only use does not require PyTorch.
 
-The paired saved-matrix prototype measured about 15% higher throughput for the
-hybrid path than eight-worker CPU-only evaluation on the Ryzen 7 9800X3D / RTX
-5070 Ti system. This is a small photon-output benchmark, not a universal gain;
-CPU-only remains the default. See `benchmarks/r2_f4_gpu_concurrency_results/REPORT.md`
-and `benchmarks/dense_library_integration_results/REPORT.md` for scope, complete
-system configuration, and library-level validation.
+**On an RTX 5070 Ti, keep the default CPU path for scans.** With CUDA the eigenvalue problem
+still runs on the CPU, in the slower process-based path. Whole-call times with `parallel=True` on
+a Ryzen 7 9800X3D, including the start of the CUDA worker processes:
+
+| System | Output | Detunings x initial states x save times | CPU | CUDA |
+|---|---|---|---|---|
+| P(2), 29 levels | photons | 380 x 1 x 801 | 0.9-1.1 s | 2.9-6.5 s |
+| P(2), 29 levels | photons | 380 x 20 x 801 | 1.6 s | 2.8-6.7 s |
+| P(2), 29 levels | photons | 40 x 1000 x 201 | 1.2-1.3 s | 2.2-2.5 s |
+| P(2), 29 levels | full density | 100 x 1 x 201 | 0.2-0.3 s | 2.0-2.3 s |
+| P(2), 29 levels | full density | 40 x 50 x 101 | 0.3-0.4 s | 6.8-7.2 s |
+| R(3) F1'=7/2 F'=4, 50 levels | full density | 16 x 10 x 101 | 0.9-1.0 s | 3.0-3.2 s |
+
+CUDA is faster for evaluating one solved point repeatedly: `density_matrices` of a
+`DenseLindbladPropagator` took 0.17 s against 0.58 s for 200 initial states and 201 times on
+P(2), and 0.20 s against 0.75 s for 80 initial states on R(3). The first CUDA call in a process
+adds about 1 to 5 s. Results agree to 2e-15.
+
+Other GPUs are untested. One with faster double precision should mainly help repeated evaluation,
+because in scans the eigenvalue problem stays on the CPU. The 15% gain in
+`benchmarks/r2_f4_gpu_concurrency_results/REPORT.md` predates the native CPU path.
 
 ### Optional Batched CUDA ODE Integration
 
