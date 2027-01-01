@@ -542,6 +542,7 @@ def solve_lindblad(
     dense_session: Any = None,
     cuda_options: Any = None,
     cuda_session: Any = None,
+    dyson_step: float | None = None,
 ) -> LindbladResult | LindbladMatrixResult | LindbladObservableResult:
     """Solve one Lindblad trajectory.
 
@@ -557,10 +558,15 @@ def solve_lindblad(
     to disable or "on" to require the block algorithm. This applies to
     structured Rust CPU DOPRI5/Tsit5 with AVX2/FMA, one lane and no event.
     Cross-block initial coherences require the full algorithm.
+
+    ``solver="dyson"`` suits time-dependent drives; see
+    :func:`solve_lindblad_batch` for its step choice and ``dyson_step``.
     """
     if solver is None:
         solver = "python_rk45" if backend == "python" else "dopri5"
     validate_density_reduction(density_reduction, solver, evolution_device)
+    if dyson_step is not None and solver != "dyson":
+        raise ValueError("dyson_step applies only to solver='dyson'")
     if density_reduction == "on" and backend != "rust":
         raise ValueError("density_reduction requires backend=rust")
     if execution_mode is None:
@@ -648,6 +654,36 @@ def solve_lindblad(
     ):
         raise ValueError(
             "dense_session, evolution_device, gpu_batch_size and profile_startup apply only to solver='dense_eig'"
+        )
+    if solver == "dyson":
+        from .dyson import _solve_dyson_single
+
+        if backend != "rust":
+            raise ValueError("dyson requires backend='rust'")
+        if isinstance(prepared_or_obe_system, PreparedLindbladProblem):
+            prepared = prepared_or_obe_system
+        else:
+            if parameters is None:
+                raise TypeError("parameters are required when solving from an OBESystem")
+            prepared = prepare_lindblad_problem(prepared_or_obe_system, parameters, backend=backend)
+        return _solve_dyson_single(
+            prepared,
+            rho0,
+            t_span,
+            saveat=saveat,
+            save_start=save_start,
+            output=output,
+            output_indices=output_indices,
+            output_when=output_when,
+            integral_weights=integral_weights,
+            integral_method=integral_method,
+            integral_saveat=integral_saveat,
+            stop_event=stop_event,
+            abstol=abstol,
+            reltol=reltol,
+            maxiters=maxiters,
+            dyson_step=dyson_step,
+            collect_stats=collect_stats,
         )
     if solver not in {
         "dopri5",

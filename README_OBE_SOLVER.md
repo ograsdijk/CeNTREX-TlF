@@ -133,6 +133,7 @@ Current full OBE solver choices:
 | `fixed_tsit5` | Optional batched CUDA solver | Prescribed fifth-order Tsitouras steps; explicit `dt`, no adaptive error control. |
 | `fixed_ck54` | Optional batched CUDA solver | Five-stage fourth-order low-storage Carpenter-Kennedy; explicit `dt`. |
 | `dense_eig` | Static-generator spectral propagation | CPU decomposition shared by all initial states and sample times; optional CUDA observable and full-density evaluation. |
+| `dyson` | Time-dependent drives, up to about 30 levels | Tabulated Dyson-series steps shared by all initial states of a parameter point; error estimate from two step lengths. |
 
 Native Rust stiff/BDF solving is not implemented. Use `scipy_bdf` or
 `scipy_radau` when a stiff fallback is needed.
@@ -267,6 +268,64 @@ dependent objectives, sampled density output and automatic discovery of
 discontinuities are not supported. The benchmark prototype's speedups do not
 establish the new native implementation's performance on every workload.
 Existing forward defaults and output routing remain unchanged.
+
+## Dyson-series solver for time-dependent drives
+
+`solver="dyson"` runs on the CPU and handles smooth beam profiles, polarization switching,
+alternating Doppler shifts and phase modulation. The explicit ODE solvers need ~2 ns steps to
+follow detunings and level splittings. This solver integrates those phases exactly, so its step is
+limited by the Rabi rate, the decay rate and the drive's own variation.
+
+```python
+result = lindblad.grid_scan(
+    prepared, None, t_span, scan={"detuning": detunings},
+    rho0_batch=initial_states,        # solved together at every grid point
+    solver="dyson", reltol=1e-5,
+)
+result.metadata["dyson_error_estimate"], result.metadata["dyson_step"]
+```
+
+- **Accuracy.** The step is shortened by about 0.6 until no density-matrix entry changes by more
+  than `abstol + reltol`. This is an estimate, not a bound. On 1020 cleanup
+  trajectories no error exceeded the tolerance. It is least reliable when level splittings exceed
+  about 10 times the decay rate: in 900 random two-level cases of that kind, 33 errors were more
+  than 3x the tolerance, the largest 14x. Use a 10x smaller tolerance there, or compare with an ODE
+  solver. Integrals are compared relative to their size when above 1. `dt` is ignored.
+  `dyson_step=40e-9` fixes the step and saves the trial solutions, but gives no error estimate:
+  check it against a shorter step that is not a simple fraction of it.
+- **Narrow pulses.** A pulse much shorter than `t_span` can fall between all the times at which the
+  drive is sampled, and is then missed without a warning. `dopri5` has the same problem, and can
+  also step over a short gate. Put a saved time at the pulse, or use a fixed step shorter than it.
+- **Save times.** As with `dense_eig`, `saveat` is used as given: the start time is not added, and a
+  single number gives a grid that includes the end.
+- **Resonances.** Decayed population returns to the lower levels at the ends of each step, which
+  weakly drives transitions detuned by a multiple of 1/step. Automatic steps avoid these lengths. A
+  fixed step does not, and two fixed steps with a ratio of 2 can then agree on the same wrong value
+  (1.7e-5 at both 79.2 and 39.6 ns in one cleanup case).
+- **When to use it.** Up to about 30 levels, above all with several initial states per parameter
+  point. Batch rows with identical parameters are grouped automatically. For static drives use
+  `dense_eig`. For strong phase-modulated drives in large systems use `dopri5`.
+- **Limits.** Switching conditions must be linear in time. Terminal events and sampled quadrature
+  are not supported. A saved time that does not fall on a step costs one extra step computed from
+  scratch, about 1-2 ms at 26 levels, unless the save times are regular and the drive has no
+  switches.
+
+State cleanup 1 (26 levels, 327 us, 17 passes, X/Z switching), 1020 trajectories, 16 CPU threads
+against an RTX 5070 Ti. Errors are the largest in any density-matrix entry, against `dopri5` at 1e-9
+on 32 trajectories; for the default and `reltol=1e-5` rows, against a fixed 7.7 ns step on all 1020.
+
+| Method | 85 points x 12 states (s) | Error |
+|---|---|---|
+| `dyson`, `dyson_step=40e-9` | 9.6 | 9.5e-6 |
+| `dyson`, default tolerances | 18.6 | 7.8e-6 |
+| `dyson`, `reltol=1e-5` | 19.6 | 2.5e-6 |
+| `dyson`, `reltol=1e-6` | 43.9 | 2.1e-7 |
+| `fixed_tsit5`, CUDA, single-precision couplings | 36.2 | 1.1e-5 |
+| `fixed_tsit5`, CUDA, double precision | 61.7 | 1.1e-5 |
+
+With 1020 different points and one state each, `dyson` took 24.5 s at a fixed 40 ns and 55.7 s at
+`reltol=1e-5`; `dopri5` at 1e-6 took 40.9 s for 170 of them. Rotational cooling (70 levels,
+phase-modulated laser, 20 us, 4 states, one thread) is slower: 13.8 s against 4.8 s for `dopri5`.
 
 ## Dense Solver for Constant Fields and Drives
 
