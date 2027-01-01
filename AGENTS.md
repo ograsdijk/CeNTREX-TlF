@@ -265,6 +265,14 @@ Each of these produces plausible-looking but wrong output rather than an error.
   A main pair pruned from the coupling matrix, so not driven at all, warns whatever the value.
   One value covers every transition in a build: with several, set it just below the intended
   ratio instead of 0, which also hides the warning for the others.
+- **The default main pair can depend on the field.** Without `ground_mains`/`excited_mains` the
+  main pair is the last bare-allowed one with ground mF=0. If its coupling is below 1e-2 of the
+  strongest at the field in use, the OBE builders replace it with a strong pair and warn; that
+  moves the Rabi normalization and the detuning zero. Read the pair actually used from
+  `system.couplings[i].ground_main`/`.excited_main`, not from the selector, and name the mains
+  explicitly for field scans. Named mains are never replaced. Naming only one of the two raises.
+  A default pair between 1e-2 and 0.1 of the strongest is kept, with a warning: a Rabi rate set
+  directly then drives the strongest pair 10 to 100 times harder.
 - **`B=[0,0,1e-5]` orders the ±mF states but does not make their eigenvectors
   well-determined.** At that field the Zeeman splitting of an mF=±1 pair is ~6e-8 MHz
   (0.37 rad/s) while `||H||₂` is ~5e11 rad/s, a relative gap of 7e-13 — only ~3000× machine

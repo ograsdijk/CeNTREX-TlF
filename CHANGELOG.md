@@ -63,6 +63,23 @@
   means the nominal main transition is not driven. `weak_main_fraction=0` used to hide that too; it
   now only silences the warning about a weak main pair. It also warns when every coupling was pruned.
 - A negative or `nan` `weak_main_fraction` raises a `ValueError` instead of turning the warning off.
+- **Changes results for some default main pairs.** When no main states are given and the pair
+  picked by default is below 1e-2 of the strongest coupling, a strongly coupled pair is used
+  instead, with a warning. The default goes by position among the allowed pairs, so it could name
+  one that is hundreds of times too weak: R(4) F1'=9/2 F'=4 with Z light at 200 V/cm had 8.0e-4
+  against 0.556. In those cases a Rabi rate set directly now gives a much smaller physical drive,
+  and detunings count from the new pair; the `power_to_rabi_*` helpers compensate for the
+  normalization. Main states named by the user and default pairs above the threshold are
+  unchanged. In a scan of the 60 predefined optical transitions (four polarizations, 0 to
+  1000 V/cm) this affects 66 of 1440 builds, on P(2) F1'=1/2 F'=1, Q(2) F1'=3/2 F'=2, Q(3)
+  F1'=5/2 F'=2 and 3, Q(4) F1'=7/2 F'=3 and 4, R(1) F1'=3/2 F'=2 and R(4) F1'=9/2 F'=4.
+- Giving only one of `ground_mains` and `excited_mains` to `generate_transition_selectors`, or a
+  selector with only one main state to the OBE builders, now raises a `ValueError`. A lone ground
+  state used to be ignored without notice, and a lone excited state was combined with a default
+  ground state picked for another excited state.
+- A default main pair below 0.1 of the strongest coupling (ten times `weak_main_fraction`) now
+  warns. The pair is kept unless it is below 1e-2, so no results change. This is the case for 273
+  of the 1440 builds above. Naming the main states avoids it; `weak_main_fraction=0` silences it.
 
 ### Documentation
 

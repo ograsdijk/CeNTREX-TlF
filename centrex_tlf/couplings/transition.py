@@ -5,8 +5,8 @@ including their polarizations, symbolically-defined Rabi frequencies and detunin
 and the quantum states involved.
 """
 
-from dataclasses import dataclass
-from typing import List, Optional, Sequence, Union
+from dataclasses import dataclass, field
+from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -97,6 +97,36 @@ class TransitionSelector:
     ground_main: Optional[states.CoupledState] = None
     excited_main: Optional[states.CoupledState] = None
     phase_modulation: bool = False
+    _default_mains: Optional[Tuple[states.CoupledState, states.CoupledState]] = field(
+        default=None, repr=False, compare=False
+    )
+
+    @property
+    def uses_default_mains(self) -> bool:
+        """Whether the main pair is still the one generate_transition_selectors chose.
+
+        The OBE builders may replace such a pair when it turns out to be very weakly
+        coupled at the field in use. A pair set by the user is never replaced, also when
+        it was assigned to the selector afterwards.
+        """
+        return (
+            self._default_mains is not None
+            and self.ground_main is self._default_mains[0]
+            and self.excited_main is self._default_mains[1]
+        )
+
+    def check_mains(self) -> None:
+        """Raise ValueError if only one of ground_main and excited_main is set."""
+        if (self.ground_main is None) != (self.excited_main is None):
+            given, missing = (
+                ("excited_main", "ground_main")
+                if self.ground_main is None
+                else ("ground_main", "excited_main")
+            )
+            raise ValueError(
+                f"{self!r} has {given} but no {missing}: specify both main states, or "
+                f"neither to have the pair chosen automatically"
+            )
 
     def __repr__(self) -> str:
         if self.description is None:
@@ -128,20 +158,38 @@ def generate_transition_selectors(
             each transition. Inner sequence contains polarizations for a single
             transition (e.g., [pol_x, pol_y] for two-polarization transition).
         ground_mains (Sequence[CoupledState] | None): Optional main ground state for
-            each transition. Used to identify the primary coupling. Defaults to None.
+            each transition. Used to identify the primary coupling. Defaults to None,
+            which picks an allowed pair by position. The OBE builders replace that pair,
+            with a warning, if it is very weakly coupled at the field in use; the pair
+            actually used is in ``system.couplings[i]``.
         excited_mains (Sequence[CoupledState] | None): Optional main excited state for
-            each transition. Used to identify the primary coupling. Defaults to None.
+            each transition. Used to identify the primary coupling. Must be given
+            together with ground_mains. Defaults to None.
         phase_modulations (Sequence[bool] | None): Whether each transition has phase
             modulation applied. Defaults to None (no modulation).
 
     Returns:
         List[TransitionSelector]: List of TransitionSelector objects, one per transition
 
+    Raises:
+        ValueError: If only one of the main ground and excited states is given.
+
     Example:
         >>> transitions = [OpticalTransition(J_ground=0, J_excited=1)]
         >>> pols = [[polarization_X, polarization_Y]]
         >>> selectors = generate_transition_selectors(transitions, pols)
     """
+    if (ground_mains is None) != (excited_mains is None):
+        given, missing = (
+            ("excited_mains", "ground_mains")
+            if ground_mains is None
+            else ("ground_mains", "excited_mains")
+        )
+        raise ValueError(
+            f"{given} is given without {missing}: specify both, or neither to have the "
+            f"main pair chosen automatically"
+        )
+
     transition_selectors = []
 
     for idt, (transition, polarization) in enumerate(zip(transitions, polarizations)):
@@ -184,10 +232,12 @@ def generate_transition_selectors(
         # Initialize main states
         ground_main: Optional[states.CoupledState] = None
         excited_main: Optional[states.CoupledState] = None
+        default_mains = None
         if ground_mains is None:
             ground_main, excited_main = select_main_states(
                 ground_states_approx, excited_states_approx, polarization[0].vector
             )
+            default_mains = (ground_main, excited_main)
 
         # Create polarization symbols with sanitized names
         pol_symbols = []
@@ -216,8 +266,10 @@ def generate_transition_selectors(
                 if excited_mains is None
                 else excited_mains[idt],
                 phase_modulation=phase_modulation,
+                _default_mains=default_mains,
             )
         )
+        transition_selectors[-1].check_mains()
     return transition_selectors
 
 
