@@ -258,8 +258,10 @@ Each of these produces plausible-looking but wrong output rather than an error.
 - **A weak `main_coupling` now warns.** `main_coupling` divides the whole coupling matrix in
   `generate_hamiltonian.py`, so it is the Rabi normalization reference. Naming a
   mixing-only pair as the main pair silently inflates every Rabi rate; a warning fires below
-  `weak_main_fraction` (default 1e-2) of the strongest element. Tune or silence it with the
-  `weak_main_fraction` argument to `generate_coupling_field`.
+  `weak_main_fraction` (default 1e-2) of the strongest element. Tune or silence it (0) with the
+  `weak_main_fraction` argument, which the OBE builders (`generate_OBE_system_transitions`,
+  `setup_OBE_system_transitions`, `generate_OBE_system`, `setup_OBE_system`) pass through to
+  `generate_coupling_field` and `generate_coupling_field_automatic`.
 - **`B=[0,0,1e-5]` orders the ±mF states but does not make their eigenvectors
   well-determined.** At that field the Zeeman splitting of an mF=±1 pair is ~6e-8 MHz
   (0.37 rad/s) while `||H||₂` is ~5e11 rad/s, a relative gap of 7e-13 — only ~3000× machine

@@ -207,6 +207,7 @@ def _generate_couplings(
     QN: Sequence[states.CoupledState],
     V_ref_int: npt.NDArray[np.complex128],
     normalize_pol: bool,
+    weak_main_fraction: float = 1e-2,
 ) -> List[Any]:
     couplings = []
     for ts in transition_selectors:
@@ -224,6 +225,7 @@ def _generate_couplings(
                     pol_vecs=ts.polarizations,
                     pol_main=ts.polarizations[0],
                     normalize_pol=normalize_pol,
+                    weak_main_fraction=weak_main_fraction,
                 )
             )
         else:
@@ -237,6 +239,7 @@ def _generate_couplings(
                     V_ref_int,
                     pol_vecs=ts.polarizations,
                     normalize_pol=normalize_pol,
+                    weak_main_fraction=weak_main_fraction,
                 )
             )
     return couplings
@@ -259,6 +262,7 @@ def _build_obe_system(
     Γ: float,
     normalize_pol: bool,
     verbose: bool,
+    weak_main_fraction: float = 1e-2,
 ) -> OBESystem:
     logger = logging.getLogger(__name__)
 
@@ -268,7 +272,13 @@ def _build_obe_system(
             "Generating the couplings corresponding to the transitions"
         )
     couplings = _generate_couplings(
-        transition_selectors, QN_basis, H_int, QN, V_ref_int, normalize_pol
+        transition_selectors,
+        QN_basis,
+        H_int,
+        QN,
+        V_ref_int,
+        normalize_pol,
+        weak_main_fraction=weak_main_fraction,
     )
 
     if verbose:
@@ -443,6 +453,7 @@ def generate_OBE_system(
     normalize_pol: bool = False,
     Γ: float = hamiltonian.Γ,
     method: str | None = None,
+    weak_main_fraction: float = 1e-2,
 ) -> OBESystem:
     """Convenience function for generating the symbolic OBE system of equations.
 
@@ -461,6 +472,11 @@ def generate_OBE_system(
                         `"expanded"` or `"matrix"` emits `DeprecationWarning`
                         and has no effect. `OBESystem.system` and
                         `OBESystem.dissipator` are built lazily on first access.
+        weak_main_fraction (float): Warn when |main_coupling| of a transition falls
+                        below this fraction of the strongest element of its
+                        coupling matrix. Lower it when a deliberately weak main
+                        pair is intended, or pass 0 to silence the check.
+                        Defaults to 1e-2.
 
     Returns:
         OBESystem: container holding the generated values
@@ -520,6 +536,7 @@ def generate_OBE_system(
         Γ=Γ,
         normalize_pol=normalize_pol,
         verbose=verbose,
+        weak_main_fraction=weak_main_fraction,
     )
 
 
@@ -549,6 +566,7 @@ def generate_OBE_system_transitions(
     normalize_pol: bool = False,
     retain_opposite_parity_levels: bool = False,
     method: str | None = None,
+    weak_main_fraction: float = 1e-2,
 ) -> OBESystem:
     """Convenience function for generating the symbolic OBE system of equations.
 
@@ -574,6 +592,11 @@ def generate_OBE_system_transitions(
                         `"expanded"` or `"matrix"` emits `DeprecationWarning`
                         and has no effect. `OBESystem.system` and
                         `OBESystem.dissipator` are built lazily on first access.
+        weak_main_fraction (float): Warn when |main_coupling| of a transition falls
+                        below this fraction of the strongest element of its
+                        coupling matrix. Lower it when a deliberately weak main
+                        pair is intended, or pass 0 to silence the check.
+                        Defaults to 1e-2.
 
     Returns:
         OBESystem: container holding the generated values
@@ -646,6 +669,7 @@ def generate_OBE_system_transitions(
         Γ=Γ,
         normalize_pol=normalize_pol,
         verbose=verbose,
+        weak_main_fraction=weak_main_fraction,
     )
 
 
@@ -674,6 +698,7 @@ def setup_OBE_system(
     verbose: bool = False,
     normalize_pol: bool = False,
     method: str | None = None,
+    weak_main_fraction: float = 1e-2,
 ):
     """Convenience function for generating the OBE system
 
@@ -694,6 +719,10 @@ def setup_OBE_system(
         decay_channels (DecayChannel): dataclass specifying the decay channel to
                                         add
         verbose (bool, optional): Log progress to INFO. Defaults to False.
+        weak_main_fraction (float): Warn when |main_coupling| of a transition falls
+                                        below this fraction of the strongest element
+                                        of its coupling matrix, see
+                                        generate_OBE_system. Defaults to 1e-2.
 
     Returns:
         full_output == True:
@@ -725,6 +754,7 @@ def setup_OBE_system(
         verbose=verbose,
         normalize_pol=normalize_pol,
         method=None,
+        weak_main_fraction=weak_main_fraction,
     )
     return obe_system
 
@@ -755,6 +785,7 @@ def setup_OBE_system_transitions(
     Γ: float = hamiltonian.Γ,
     retain_opposite_parity_levels: bool = False,
     method: str | None = None,
+    weak_main_fraction: float = 1e-2,
 ) -> OBESystem:
     """Convenience function for generating the OBE system
 
@@ -777,6 +808,11 @@ def setup_OBE_system_transitions(
                                         the opposite bare parity partner in the
                                         reduced OBE system. Defaults to False.
         verbose (bool, optional): Log progress to INFO. Defaults to False.
+        weak_main_fraction (float): Warn when |main_coupling| of a transition falls
+                                        below this fraction of the strongest element
+                                        of its coupling matrix, see
+                                        generate_OBE_system_transitions.
+                                        Defaults to 1e-2.
 
     Returns:
         full_output == True:
@@ -809,6 +845,7 @@ def setup_OBE_system_transitions(
         normalize_pol=normalize_pol,
         retain_opposite_parity_levels=retain_opposite_parity_levels,
         method=None,
+        weak_main_fraction=weak_main_fraction,
     )
 
     return obe_system

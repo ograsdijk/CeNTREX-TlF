@@ -17,6 +17,12 @@
   "Dyson-series solver" in `README_OBE_SOLVER.md` for timings and limits. Requires a rebuilt
   extension.
 - Benchmark tables for the CPU and GPU solvers in `README.md`, with the hardware they were measured on.
+- `weak_main_fraction` on `generate_OBE_system_transitions`, `setup_OBE_system_transitions`,
+  `generate_OBE_system` and `setup_OBE_system`. It sets the tolerance of the weak-main-coupling
+  warning, as the same argument of `generate_coupling_field` already did, and reaches both the
+  explicit and the automatic main-state selection. The default is unchanged (1e-2). Lower it, or
+  pass 0 to silence the warning, when a deliberately weak main pair is intended; before, that
+  was only possible by bypassing the builders.
 
 ### Fixed
 

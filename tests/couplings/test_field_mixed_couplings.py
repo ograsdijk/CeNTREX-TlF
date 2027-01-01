@@ -7,6 +7,7 @@ from the mixed-state dipole matrix element, not from the labels of the dominant 
 """
 
 import warnings
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -211,6 +212,125 @@ def test_weak_main_coupling_warns():
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         _coupling_field(selector, H)
+
+
+def _weak_main_warnings(caught):
+    return [w for w in caught if "main coupling" in str(w.message)]
+
+
+# At 5 V/cm the Stark-driven ΔF = 2 pair is about 2.2e-3 of the strongest element of its
+# coupling matrix: below the default threshold, so a build with explicit main states warns,
+# and only a user-set tolerance can change that. The ratio is Stark physics rather than the
+# near-degeneracy noise of the B = 1e-5 G placeholder (see the B-field note in AGENTS.md):
+# raising B to 1e-3 G moves it only from 2.18e-3 to 2.21e-3, and it scales smoothly with E
+# (8.2e-4 at 3 V/cm, 5.6e-3 at 8 V/cm), so it sits between the two thresholds below on any
+# platform.
+WEAK_PAIR_FIELD = np.array([0.0, 0.0, 5.0])
+
+
+@pytest.mark.parametrize(
+    "builder", [lindblad.generate_OBE_system_transitions, lindblad.setup_OBE_system_transitions]
+)
+def test_weak_main_fraction_is_settable_on_obe_builders(builder):
+    """The weak-main tolerance is exposed on the public OBE builders.
+
+    generate_coupling_field accepts weak_main_fraction, but the builders used to call it
+    without passing anything on, so the default could not be changed from the level a
+    user actually works at (issue #16).
+    """
+    ground_main, excited_main = _forbidden_main_states()
+    selectors = _selectors(ground_main, excited_main)
+    build_kwargs = dict(
+        qn_compact=True,
+        B=B_SMALL,
+        retain_opposite_parity_levels=True,
+        normalize_pol=True,
+        Jmax_X=4,
+        Jmax_B=4,
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        default = builder([TRANSITION], selectors, E=WEAK_PAIR_FIELD, **build_kwargs)
+    assert len(_weak_main_warnings(caught)) == 1, "default threshold must flag this pair"
+    assert abs(default.couplings[0].main_coupling) > 0
+
+    for weak_main_fraction in (1e-3, 0.0):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            lowered = builder(
+                [TRANSITION],
+                selectors,
+                E=WEAK_PAIR_FIELD,
+                weak_main_fraction=weak_main_fraction,
+                **build_kwargs,
+            )
+        assert not _weak_main_warnings(caught), weak_main_fraction
+        # The tolerance only controls the warning; the system itself is unchanged.
+        np.testing.assert_allclose(
+            lowered.couplings[0].main_coupling, default.couplings[0].main_coupling
+        )
+        assert lowered.H_symbolic == default.H_symbolic
+
+    # A threshold above this pair's share of the strongest element warns too, so the
+    # argument is read on the way in rather than merely accepted.
+    with pytest.warns(UserWarning, match="main coupling"):
+        builder(
+            [TRANSITION],
+            selectors,
+            E=np.array([0.0, 0.0, 200.0]),
+            weak_main_fraction=1.0,
+            **build_kwargs,
+        )
+
+
+def test_weak_main_fraction_reaches_automatic_main_selection(monkeypatch):
+    """Without explicit main states the builders pick them automatically; the tolerance
+    must reach that path as well."""
+    selector = couplings.generate_transition_selectors(
+        transitions=[TRANSITION], polarizations=[[POL_X]]
+    )[0]
+    automatic = replace(selector, ground_main=None, excited_main=None)
+    real = couplings.generate_coupling_field_automatic
+    received = []
+
+    def recording(*args, **kwargs):
+        received.append(kwargs.get("weak_main_fraction"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(couplings, "generate_coupling_field_automatic", recording)
+
+    lindblad.generate_OBE_system_transitions([TRANSITION], [automatic])
+    lindblad.generate_OBE_system_transitions([TRANSITION], [automatic], weak_main_fraction=3e-3)
+    lindblad.setup_OBE_system_transitions([TRANSITION], [automatic], weak_main_fraction=0.0)
+    assert received == [1e-2, 3e-3, 0.0]
+
+
+def test_weak_main_fraction_is_settable_on_state_list_builders(monkeypatch):
+    """generate_OBE_system / setup_OBE_system take state lists instead of transitions
+    and go through the same coupling generation."""
+    selectors = _selectors(*_forbidden_main_states())
+    real = couplings.generate_coupling_field
+    received = []
+
+    def recording(*args, **kwargs):
+        received.append(kwargs.get("weak_main_fraction"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(couplings, "generate_coupling_field", recording)
+
+    X_states = states.QuantumSelector(J=2, electronic=states.ElectronicState.X, P=1)
+    B_states = states.QuantumSelector(J=1, electronic=states.ElectronicState.B, P=-1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        lindblad.generate_OBE_system(X_states, B_states, selectors, E=WEAK_PAIR_FIELD)
+        lindblad.generate_OBE_system(
+            X_states, B_states, selectors, E=WEAK_PAIR_FIELD, weak_main_fraction=5e-3
+        )
+        lindblad.setup_OBE_system(
+            X_states, B_states, selectors, E=WEAK_PAIR_FIELD, weak_main_fraction=0.0
+        )
+    assert received == [1e-2, 5e-3, 0.0]
 
 
 def test_field_mixed_transition_drives_population():
