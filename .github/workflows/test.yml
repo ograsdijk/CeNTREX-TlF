@@ -1,9 +1,24 @@
 name: Tests
 
+# Skipped when every changed file is documentation or an example: these tests read neither.
+# One other changed file runs everything. Keep the two lists the same.
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "examples/**"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "examples/**"
+
+# A new push to a pull request cancels its older run. Runs on main always finish.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   test:
