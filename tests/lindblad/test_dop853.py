@@ -103,6 +103,8 @@ def test_fewer_evaluations_than_dopri5_for_fast_coherences(prepared, rho):
 
 @pytest.mark.parametrize("lanes", [2, 4, 8])
 def test_grouped_detunings_match_dopri5_during_the_pass(prepared, rho, lanes):
+    if prepared.resolved_cpu_kernel != "avx2_fma":
+        pytest.skip("grouping requires AVX2/FMA")
     opt = dict(
         output="full",
         output_when="saveat",
