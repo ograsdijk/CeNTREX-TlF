@@ -2,8 +2,29 @@
 
 ## Unreleased
 
+### Fixed
+
+- `prepare_lindblad_safe_compact_interpolated_model` shifted each field point to the common laser
+  frequency with the wrong sign. Away from `master_field` the line appeared on the wrong side, off
+  by twice its real shift: for Q(1) F1'=3/2 F'=2 at 200 V/cm with a 100 V/cm reference, at +0.85
+  instead of -0.85 MHz. Results from this model at other fields, or with a field that changes
+  during the interaction, should be recalculated. Normal OBE builds are not affected.
+- In the same model a constant Rabi rate is now a constant laser intensity. Each field point used to
+  be divided by its own main coupling, so the intensity changed with the field, and wrongly so near
+  a field where the main coupling vanishes. The Rabi rate is now the one of the main pair at
+  `master_field`; use the new `reference_main_coupling` to convert power to a Rabi rate. The main
+  coupling at each field point is in `patch_main_couplings`.
+- The effective models switched the laser off for polarizations named X, Y or starting with either,
+  such as XZ, or stopped with "Could not identify a unique dominant state". The line frequency now
+  comes from the main pair that the OBE build used instead of from a second selection.
+
 ### Added
 
+- `parameter_scan` and `grid_scan` of the effective model accept the integral outputs, such as
+  `output="photon_integral"` with `integral_weights`.
+- `weak_main_fraction`, `ground_main` and `excited_main` on the effective models' prepare functions
+  and `build_compact_reference_decomposed_bundle`, to set the tolerance of the weak-main-coupling
+  warning or choose the main pair.
 - `weak_main_fraction` on `generate_OBE_system_transitions`, `setup_OBE_system_transitions`,
   `generate_OBE_system` and `setup_OBE_system`. It sets the tolerance of the weak-main-coupling
   warning, as the same argument of `generate_coupling_field` already did, and reaches both the
@@ -13,6 +34,19 @@
 
 ### Changed
 
+- The effective model with a changing field solves 35 to 200x faster from an initial
+  state without coherences and 15 to 70x with them, on six transitions of 13 to 31 levels, with
+  unchanged results. A 20-level Q(1) F1'=3/2 F'=2 trajectory of 50 us takes 17 instead of
+  1,840 ms. Its matrices no longer store rounding noise, and only density-matrix elements that the
+  solve can reach are evolved. Building the model and preparing the plan is about 3 to 7x
+  faster. Requires a rebuilt extension for the full gain.
+- Integral outputs of `solve_effective_lindblad` take `integral_weights` by level, as in
+  `solve_lindblad`, instead of by position in the flattened density matrix. Level numbers used to
+  give a photon number near zero without an error; old positions now raise an error.
+- The weak-main-coupling warnings have their own class, `couplings.WeakMainCouplingWarning`, a
+  `UserWarning`. `prepare_lindblad_safe_compact_interpolated_model` only gives them for
+  `master_field`: with the constant laser intensity above, a weak main pair at another field point
+  does no harm.
 - `generate_coupling_field` always warns when the main pair was pruned from the coupling matrix, which
   means the nominal main transition is not driven. `weak_main_fraction=0` used to hide that too; it
   now only silences the warning about a weak main pair. It also warns when every coupling was pruned.
