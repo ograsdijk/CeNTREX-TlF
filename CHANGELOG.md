@@ -17,6 +17,13 @@
   for P(2) F1'=3/2 F'=1 at 60 mW. Nothing changes without a static field along y, and branching
   ratios are the same.
 
+### Performance
+
+- `dense_eig` evaluates the exponential of each mode once per save time, and by multiplication
+  when the save times are evenly spaced. With 801 save times, photon scans are 1.9x faster at 10
+  levels, 1.7x at 17 and 1.1 to 1.25x at 26 to 29. Nothing changes from 38 levels up or with few
+  save times. Results agree to rounding.
+
 ## 0.4.5
 
 Correct state phases from `matrix_to_states`, and optional phase alignment in `reorder_evecs`. The
