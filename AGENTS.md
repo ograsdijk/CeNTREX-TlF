@@ -410,8 +410,9 @@ Capabilities that already exist — check here before building something new.
   Q(1), P(2), R(2) and R(3), with smaller errors. No gain for state cleanup 1, about 10% slower for
   rotational cooling (switching): keep `dopri5` there. No adjoint. Its steps are
   3-4 times longer in practice, for twice the evaluations per step.
-- **For a static drive, use `solver="dense_eig"`.** "Static" means nothing in the problem
-  depends on time: constant Rabi rates and polarizations, no beam profile, no switching.
+- **For a static drive up to about 38 levels, use `solver="dense_eig"`.** "Static" means
+  nothing in the problem depends on time: constant Rabi rates and polarizations, no beam
+  profile, no switching.
   A 29-level, 380-point scan like the recipe's takes 1.1 to 1.3 s with `dense_eig` and
   `parallel=True` against 14 to 19 s for `dopri5` on 8 cores (16 logical), with photon
   numbers agreeing to 1.5e-11. It is a drop-in change: `dt`, `reltol` and `abstol` are
@@ -419,12 +420,21 @@ Capabilities that already exist — check here before building something new.
   to ~2 ns by stability (coherences oscillating at the detuning plus the B-state
   splittings), whatever the tolerance: `dopri5` takes ~46 000 steps per trajectory at
   `reltol=1e-7` and at `1e-4` alike.
-- `dense_eig` is not always faster. Its cost does not depend on the interaction time, while
+- **From 49 levels, use `dop853` for static drives too**, unless the interaction lasts hundreds
+  of µs. The cost of `dense_eig` does not depend on the interaction time, while
   `dopri5` takes proportionally more steps. Measured with `parallel=True`, `dopri5` against
   `dense_eig`: 11 levels, 40 401 points, 20 µs, 1.4 vs 0.4 s; 17 levels, 5000 points, 2.0 vs
   0.4 s for 20 µs and 10 vs 0.4 s for 109 µs; 29 levels, 380 points, 4.0 vs 1.0 s and 19 vs
-  1.1 s; 38 levels, 200 points, 2.2 vs 3.0 s and 11 vs 2.7 s. Prefer `dopri5` only for large
-  systems (38 levels and up) over short interactions.
+  1.1 s; 38 levels, 200 points, 2.2 vs 3.0 s and 11 vs 2.7 s. 49 levels (R(3) F1'=7/2 F'=4),
+  32 points, 1.5 vs 21 s for 20 µs and 8.1 vs 21 s for 100 µs; 70 levels (rotational cooling,
+  frozen drive), 8 points, 1.9 vs 59 s and 9.6 vs 59 s. With one initial state per point the two
+  take equal time at an estimated 5 µs for 29 levels, 25 µs for 38, 270 to 470 µs for 49 and
+  600 µs for 70. What counts is the number of coordinates in the eigenvalue
+  problem, `active_dimension` with `collect_stats=True`: 296, 580, 2116 and 4356 here. Several
+  initial states per point favour `dense_eig`, which solves each point once. `dop853` needs about
+  0.6x the time of `dopri5` on all four (`simd_lanes="auto"`: 0.95 and 4.8 s at 49 levels, 1.3
+  and 5.8 s at 70), so its break-even times are about 1.7x longer. `dopri5` stops after 100 000
+  steps, about 240 µs at 49 levels, `dop853` after about 780; raise `maxiters` beyond that.
 - **Check the tolerance when polarizations switch.** With square-wave microwave switching
   (rotational cooling, 200 µs) `reltol=1e-3` left 0.55% of the population outside J=0 where the
   converged answer is 0.17%. `reltol=1e-6, abstol=1e-8` is within 1.3e-5 at 4x the solve time.
@@ -443,15 +453,17 @@ Capabilities that already exist — check here before building something new.
   otherwise steps independently. `metadata["simd_lanes"]` records the choice. Default is 1.
   When setting `simd_lanes=4` by hand, also set `density_reduction="on"`; without it grouped
   solves run at about half speed.
-- **For a time-dependent drive on up to about 30 levels, try `solver="dyson"`**, above all with
-  several initial states per parameter point (`grid_scan(..., rho0=None, rho0_batch=...)`, or
+- **For a time-dependent drive with several initial states per parameter point, on up to about 30
+  levels, try `solver="dyson"`** (`grid_scan(..., rho0=None, rho0_batch=...)`, or
   batch rows with equal parameters). State cleanup 1, 1020 trajectories (85 points x 12 states):
   19 s with its default step choice, 10 s at `dyson_step=40e-9`, against 36 to 62 s on an RTX
   5070 Ti. `abstol + reltol` bounds the change when the step is shortened, which
   estimates the error but is not a strict bound (up to 14x seen for splittings above ~10 decay rates); it is in
   `result.metadata["dyson_error_estimate"]`. `dt` is ignored, and a fixed `dyson_step` gives no
-  error estimate. It is slower than `dopri5` for rotational cooling (70 levels, phase modulation).
-- Keep `dopri5` for other time-dependent problems, for terminal events and for sampled
+  error estimate. With 12 states per point it was 3.6x faster than `dopri5` on P(2), 2.3x on R(2),
+  1.2x on R(3) and at most 1.3x on R(0) and Q(1). With one state per point it was no faster than
+  `dopri5` with `simd_lanes="auto"` on any of these, and 20x slower for rotational cooling.
+- Use `dopri5` or `dop853` for other time-dependent problems, for terminal events and for sampled
   quadrature; `dense_eig` rejects all of those, `dyson` the last two. An implicit (Radau) solver was investigated
   for that case and is not worth building: on multipass Gaussian profiles with
   sinusoidal polarization switching it does not beat `dopri5`. Measurements are in
@@ -526,8 +538,9 @@ Capabilities that already exist — check here before building something new.
 
 - `solver="dense_eig"` is an optional static-generator path in the usual single,
   batch and grid APIs. CPU decomposition is shared across initial states and
-  sample times. The default remains `dopri5`, but for static drives `dense_eig` is
-  several times faster; see the timings under Performance.
+  sample times. The default remains `dopri5`. For static drives up to about 38 levels
+  `dense_eig` is usually several times faster; from 49 levels it is usually slower than `dopri5`
+  and `dop853`. See the timings under Performance.
 - It rejects direct/indirect runtime time dependence, terminal events, sampled
   quadrature, and singular/ill-conditioned eigenbases. ODE tolerances/timesteps
   do not control its accuracy.
@@ -594,6 +607,14 @@ Capabilities that already exist — check here before building something new.
   needs new preparation. Prefix/remainder phases are directly integrated.
   Full/population/selected outputs only; no photon integral. No default changes.
 
+- **For smooth drives use `fixed_ck54`, with `coupling_precision="single"` from about 30 levels.**
+  Against `fixed_tsit5` in double precision it was 2.9x faster on P(2), 3.1x on R(2) and 5.6x on
+  R(3), because it is stable at longer steps (3 to 5 ns against 1.75 to 3 ns); density errors at
+  3 ns, also at the peak of a beam pass, stayed below 3e-8. For rotational cooling it gains 1.35x
+  (2 ns, double), for state cleanup 1 nothing at equal error.
+- **Too long a fixed step gives nonsense without an error.** `fixed_tsit5` at 2 ns reached 1e49 on
+  P(2) and R(3), and `fixed_ck54` is unstable there at 4 ns. Check that populations sum to 1 and
+  compare with a shorter step for every new system and detuning range.
 - Use `evolution_device="cuda"`, `solver="fixed_tsit5"` or `"fixed_ck54"`, and
   `cuda_options=CudaSolverOptions(batch_size=512)` in the usual solve/batch/scan APIs.
 - Requires the optional CuPy `cuda` (CUDA 12) or `cuda13` extra and a compatible GPU.
