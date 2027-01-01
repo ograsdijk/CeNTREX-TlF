@@ -332,6 +332,15 @@ Static drives, seconds for the whole scan, both with `simd_lanes="auto"`:
   0.7 to 1.1 ms in the static cases above instead of 0.2 to 0.4 ms. Raise `maxiters` beyond that.
 - **Short pulses and gates** can be stepped over, as with any adaptive solver, and the longer steps
   make that more likely. Split the integration at the pulse.
+- **Brief threshold crossings** can be missed too. Terminal events are checked at the ends of steps,
+  so a population that crosses the threshold and returns within one step does not stop the solve, or
+  stops it at a later crossing. `dop853` takes longer steps than `dopri5` and misses more: for
+  undamped resonant Rabi oscillations down to zero with the threshold at 0.05, 21 of 60 events at
+  `reltol=1e-4` and 1 of 60 at `1e-6`, against none with `dopri5`. Use `dopri5` or a tighter
+  tolerance when the population oscillates near the threshold.
+- **The tolerance applies to each step**, as with `dopri5`, and errors add up. In 400 random
+  three-level cases over 40 lifetimes the largest density error was about 30 times `reltol`, against
+  90 times for `dopri5`.
 
 ## Dyson-series solver for time-dependent drives
 
@@ -356,7 +365,14 @@ result.metadata["dyson_error_estimate"], result.metadata["dyson_step"]
   than 3x the tolerance, the largest 14x. Use a 10x smaller tolerance there, or compare with an ODE
   solver. Integrals are compared relative to their size when above 1. `dt` is ignored.
   `dyson_step=40e-9` fixes the step and saves the trial solutions, but gives no error estimate:
-  check it against a shorter step that is not a simple fraction of it.
+  check it against a shorter step that is not a simple fraction of it. A fixed step that is too
+  long fails with `dyson step too long` only when the drive is strong enough. Otherwise the result
+  looks normal: near resonance, a step of one lifetime (100 ns) gave density errors of 2e-5 to 1e-3
+  for three-level systems with Rabi rates of 0.6 to 4 decay rates. `metadata["dyson_error_estimate"]`
+  is then NaN, and `metadata["dyson_step"]` is the requested step, also where switches make all steps
+  shorter.
+- **The trace is not a check.** Each step is corrected to conserve it, so it stays 1 even when
+  the populations are wrong.
 - **Narrow pulses.** A pulse much shorter than `t_span` can fall between all the times at which the
   drive is sampled, and is then missed without a warning. `dopri5` has the same problem, and can
   also step over a short gate. Put a saved time at the pulse, or use a fixed step shorter than it.
@@ -376,7 +392,8 @@ result.metadata["dyson_error_estimate"], result.metadata["dyson_step"]
 - **Limits.** Switching conditions must be linear in time. Terminal events and sampled quadrature
   are not supported. A saved time that does not fall on a step costs one extra step computed from
   scratch, about 1-2 ms at 26 levels, unless the save times are regular and the drive has no
-  switches.
+  switches. Each thread can use about 1 GB or more for the tables of large systems with many
+  independent drives; lower `threads` if memory is short.
 
 State cleanup 1 (26 levels, 327 us, 17 passes, X/Z switching), 1020 trajectories, 16 CPU threads
 against an RTX 5070 Ti. Errors are the largest in any density-matrix entry, against `dopri5` at 1e-9
@@ -611,12 +628,27 @@ PyTorch is imported only when CUDA is requested. Install the optional
 machine. Missing PyTorch or unavailable CUDA raises a clear error before worker
 launch; CPU-only use does not require PyTorch.
 
-The paired saved-matrix prototype measured about 15% higher throughput for the
-hybrid path than eight-worker CPU-only evaluation on the Ryzen 7 9800X3D / RTX
-5070 Ti system. This is a small photon-output benchmark, not a universal gain;
-CPU-only remains the default. See `benchmarks/r2_f4_gpu_concurrency_results/REPORT.md`
-and `benchmarks/dense_library_integration_results/REPORT.md` for scope, complete
-system configuration, and library-level validation.
+**On an RTX 5070 Ti, keep the default CPU path for scans.** With CUDA the eigenvalue problem
+still runs on the CPU, in the slower process-based path. Whole-call times with `parallel=True` on
+a Ryzen 7 9800X3D, including the start of the CUDA worker processes:
+
+| System | Output | Detunings x initial states x save times | CPU | CUDA |
+|---|---|---|---|---|
+| P(2), 29 levels | photons | 380 x 1 x 801 | 0.9-1.1 s | 2.9-6.5 s |
+| P(2), 29 levels | photons | 380 x 20 x 801 | 1.6 s | 2.8-6.7 s |
+| P(2), 29 levels | photons | 40 x 1000 x 201 | 1.2-1.3 s | 2.2-2.5 s |
+| P(2), 29 levels | full density | 100 x 1 x 201 | 0.2-0.3 s | 2.0-2.3 s |
+| P(2), 29 levels | full density | 40 x 50 x 101 | 0.3-0.4 s | 6.8-7.2 s |
+| R(3) F1'=7/2 F'=4, 50 levels | full density | 16 x 10 x 101 | 0.9-1.0 s | 3.0-3.2 s |
+
+CUDA is faster for evaluating one solved point repeatedly: `density_matrices` of a
+`DenseLindbladPropagator` took 0.17 s against 0.58 s for 200 initial states and 201 times on
+P(2), and 0.20 s against 0.75 s for 80 initial states on R(3). The first CUDA call in a process
+adds about 1 to 5 s. Results agree to 2e-15.
+
+Other GPUs are untested. One with faster double precision should mainly help repeated evaluation,
+because in scans the eigenvalue problem stays on the CPU. The 15% gain in
+`benchmarks/r2_f4_gpu_concurrency_results/REPORT.md` predates the native CPU path.
 
 ### Optional Batched CUDA ODE Integration
 
@@ -1173,6 +1205,10 @@ solves support `stop_event` only with `output_when="final"`; using an event with
 `output_when="saveat"` raises `ValueError`. For event batch/grid solves,
 `result.t` contains per-trajectory terminal or final times, and metadata includes
 per-trajectory `event_triggered` and `event_times` arrays.
+
+The adaptive solvers look for a sign change between the two ends of each step. A crossing that
+reverses within one step is missed without a warning, more often with the longer steps of `dop853`
+(see [DOP853 solver](#dop853-solver)).
 
 ## Batch Solving and Full OBE Scans
 

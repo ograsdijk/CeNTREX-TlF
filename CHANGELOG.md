@@ -4,6 +4,25 @@
 
 ### Added
 
+- `weak_main_fraction` on `generate_OBE_system_transitions`, `setup_OBE_system_transitions`,
+  `generate_OBE_system` and `setup_OBE_system`. It sets the tolerance of the weak-main-coupling
+  warning, as the same argument of `generate_coupling_field` already did, and reaches both the
+  explicit and the automatic main-state selection. The default is unchanged (1e-2). Lower it, or
+  pass 0 to silence the warning, when a deliberately weak main pair is intended; before, that
+  was only possible by bypassing the builders.
+
+### Documentation
+
+- State when `evolution_device="cuda"` helps `dense_eig`: on an RTX 5070 Ti it is slower than the
+  default CPU path for scans and faster for repeated density matrices from one solved point.
+
+## 0.4.6
+
+Two new solvers, `dop853` and `dyson`, and a fix for optical couplings in
+a static field with a y component. Defaults and constants are unchanged.
+
+### Added
+
 - `solver="dop853"`, an adaptive eighth-order explicit solver (Dormand-Prince 8(5,3)) for
   `solve_lindblad`, `solve_lindblad_batch` and the scan helpers, with the same options and outputs
   as `dopri5`. At the same tolerance it is usually 1.3 to 1.9x faster and more accurate, for static
@@ -17,17 +36,11 @@
   "Dyson-series solver" in `README_OBE_SOLVER.md` for timings and limits. Requires a rebuilt
   extension.
 - Benchmark tables for the CPU and GPU solvers in `README.md`, with the hardware they were measured on.
-- `weak_main_fraction` on `generate_OBE_system_transitions`, `setup_OBE_system_transitions`,
-  `generate_OBE_system` and `setup_OBE_system`. It sets the tolerance of the weak-main-coupling
-  warning, as the same argument of `generate_coupling_field` already did, and reaches both the
-  explicit and the automatic main-state selection. The default is unchanged (1e-2). Lower it, or
-  pass 0 to silence the warning, when a deliberately weak main pair is intended; before, that
-  was only possible by bypassing the builders.
 
 ### Fixed
 
 - The package metadata lists the supported Python versions, 3.10 to 3.14. The badge in the README
-  showed "missing" without them; it updates with the next release.
+  showed "missing" without them.
 - Optical couplings are correct when a static electric or magnetic field has a y component, such
   as the Earth's field. The dipole elements count the y component of the polarization with the
   opposite sign, and the coupling builder only cancelled that for states with real amplitudes.
