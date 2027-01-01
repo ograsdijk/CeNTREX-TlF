@@ -402,6 +402,10 @@ Capabilities that already exist — check here before building something new.
 
 ## Performance
 
+`dop853`, `dyson`, `dense_eig` and CUDA timings here are from one desktop PC: Ryzen 7 9800X3D (8 cores,
+16 threads), 64 GB DDR5-6000, RTX 5070 Ti 16 GB, Windows 11. Break-even points can move on other
+hardware. Summary tables are in `README.md` under "Benchmarks".
+
 - Defaults that are almost always right: `solver="dopri5"`,
   `hamiltonian_representation="decomposed"`, `backend="rust"`, `parallel=True`, and
   **no `execution_mode` argument**. `tsit5` is a reasonable alternative.

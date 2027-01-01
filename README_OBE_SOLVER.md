@@ -270,6 +270,14 @@ discontinuities are not supported. The benchmark prototype's speedups do not
 establish the new native implementation's performance on every workload.
 Existing forward defaults and output routing remain unchanged.
 
+## Benchmark system
+
+The timings for `dop853`, `dyson`, `dense_eig` and the CUDA solvers in this guide were measured on one
+desktop PC: AMD Ryzen 7 9800X3D (8 cores, 16 threads, 96 MB L3 cache), 64 GB DDR5-6000, NVIDIA GeForce
+RTX 5070 Ti (16 GB), Windows 11 Pro. The `dop853` and `dyson` sections used Python 3.11, NumPy 2.3,
+SciPy 1.16 and CuPy 14.2 (CUDA 13). Times and break-even points can differ on other hardware. The
+[README](README.md#benchmarks) has a summary.
+
 ## DOP853 solver
 
 `solver="dop853"` is a drop-in alternative to `dopri5` on the CPU:
@@ -290,6 +298,8 @@ tighter tolerances cost little.
 It supports everything `dopri5` does (all outputs, save times, terminal events, `density_reduction`,
 `simd_lanes`) except adjoint responses. The effective-Hamiltonian solvers accept it too. Each interval between steps that contains save times costs
 three extra evaluations.
+
+Measured on the [benchmark system](#benchmark-system).
 
 Time-dependent drives, `reltol=1e-6, abstol=1e-8`, one initial state per point, 16 threads. Speed is
 relative to `dopri5` with `simd_lanes=1`. The first five systems have smooth
@@ -454,7 +464,7 @@ photons. With `collect_stats=True`, `factorizations` records parameter binding a
 extraction, decomposition/reduction, and projection times per point, and `backend` is
 `"rust"` or `"python"`.
 
-Measured on 8 cores (16 logical), against the previous process-based version and `dopri5`:
+Measured on the [benchmark system](#benchmark-system), against the previous process-based version and `dopri5`:
 
 | Scan | `dense_eig` before | `dense_eig` now | `dopri5` |
 |---|---|---|---|

@@ -92,6 +92,59 @@ Use a separate session for each concurrent caller. Exiting the context releases
 the session's references to device resources. See the [CUDA guide](README_OBE_SOLVER.md#optional-batched-cuda-ode-integration)
 for installation, supported outputs and when a workspace is rebuilt.
 
+### Benchmarks
+
+Measured on one desktop PC. Expect other times, and possibly other break-even points, on other
+hardware.
+
+| | |
+|---|---|
+| CPU | AMD Ryzen 7 9800X3D, 8 cores, 16 threads, 96 MB L3 cache |
+| Memory | 64 GB DDR5-6000 |
+| GPU | NVIDIA GeForce RTX 5070 Ti, 16 GB |
+| Software | Windows 11 Pro, Python 3.11, NumPy 2.3, SciPy 1.16, CuPy 14.2 (CUDA 13) |
+
+**Static drives on the CPU.** Seconds for a whole detuning scan with one initial state per point, 16
+threads. `dopri5` and `dop853` use `reltol=1e-6, abstol=1e-8, simd_lanes="auto"`.
+
+| System | Points | Interaction | `dopri5` | `dop853` | `dense_eig` |
+|---|---|---|---|---|---|
+| P(2) F1'=3/2 F'=1, 29 levels | 128 | 20 µs | 0.71 | 0.36 | **0.21** |
+| | | 100 µs | 3.4 | 1.8 | **0.21** |
+| R(2) F1'=7/2 F'=3, 38 levels | 64 | 20 µs | 0.44 | **0.25** | 0.75 |
+| | | 100 µs | 2.0 | 1.3 | **0.80** |
+| R(3) F1'=7/2 F'=4, 49 levels | 32 | 20 µs | 1.5 | **0.95** | 21 |
+| | | 100 µs | 8.2 | **4.8** | 21 |
+| Rotational cooling, frozen drive, 70 levels | 8 | 20 µs | 1.8 | **1.3** | 59 |
+| | | 100 µs | 9.9 | **5.8** | 59 |
+
+**Time-dependent drives on the CPU.** Speed of `dop853` relative to `dopri5`, same settings.
+
+| System | Levels | Speed |
+|---|---|---|
+| R(0) F1'=3/2 F'=2 | 10 | 1.3x |
+| Q(1) F1'=1/2 F'=0 | 17 | 1.6x |
+| P(2) F1'=3/2 F'=1 | 29 | 1.8x |
+| R(2) F1'=7/2 F'=3 | 38 | 1.5x |
+| R(3) F1'=7/2 F'=4 | 49 | 1.6x |
+| State cleanup 1, X/Z switching | 26 | 1.0x |
+| Rotational cooling, polarization switching | 70 | 0.9x |
+
+**Time-dependent drives on the GPU.** Seconds for 1020 trajectories (516 for R(3)) through five
+Gaussian passes, at the longest stable step tested.
+
+| System | `fixed_tsit5` | `fixed_ck54` | `fixed_ck54`, `coupling_precision="single"` |
+|---|---|---|---|
+| P(2), 29 levels, 40 µs | 5.5 | 2.3 | **1.9** |
+| R(2), 38 levels, 40 µs | 5.6 | 2.5 | **1.8** |
+| R(3), 49 levels, 10 µs | 7.3 | 2.5 | **1.3** |
+
+The solver guide has the errors, step sizes and limits for
+[`dop853`](README_OBE_SOLVER.md#dop853-solver),
+[`dense_eig`](README_OBE_SOLVER.md#dense-solver-for-constant-fields-and-drives),
+[`dyson`](README_OBE_SOLVER.md#dyson-series-solver-for-time-dependent-drives) and
+[the GPU solvers](README_OBE_SOLVER.md#optional-batched-cuda-ode-integration).
+
 ## Dependencies
 * `numpy`
 * `scipy`
