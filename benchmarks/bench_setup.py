@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any
 
 from centrex_tlf import couplings, hamiltonian, lindblad, transitions
+from centrex_tlf.couplings.coupling_matrix import DEFAULT_WEAK_MAIN_FRACTION
 from centrex_tlf.lindblad import utils_setup
 from centrex_tlf.lindblad.generate_hamiltonian import generate_total_symbolic_hamiltonian
 from centrex_tlf.lindblad.generate_system_of_equations import (
@@ -169,6 +170,7 @@ def time_stages(
         QN,
         V_ref_int,
         normalize_pol=False,
+        weak_main_fraction=DEFAULT_WEAK_MAIN_FRACTION,
     )
     timings["2_couplings"] = time.perf_counter() - t0
 

@@ -3,6 +3,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 import numpy as np
 import sympy as smp
 from centrex_tlf import transitions, couplings as couplings_mod, lindblad, states
+from centrex_tlf.couplings.coupling_matrix import DEFAULT_WEAK_MAIN_FRACTION
 from centrex_tlf.lindblad.generate_hamiltonian import (
     generate_rwa_symbolic_hamiltonian,
     generate_total_symbolic_hamiltonian,
@@ -25,7 +26,9 @@ QN_basis = reduced.QN_basis
 
 print(f"Full system: {len(QN)} states, H_int shape: {H_int.shape}")
 
-coupling_fields = _generate_couplings(ts_list, QN_basis, H_int, QN, V_ref_int, True)
+coupling_fields = _generate_couplings(
+    ts_list, QN_basis, H_int, QN, V_ref_int, True, DEFAULT_WEAK_MAIN_FRACTION
+)
 
 Omegas = [ts.Ω for ts in ts_list]
 Deltas = [ts.δ for ts in ts_list]

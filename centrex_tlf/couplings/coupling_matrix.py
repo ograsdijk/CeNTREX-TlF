@@ -39,6 +39,10 @@ except ImportError:
 # field-mixed coupling must stay usable, and is flagged by `weak_main_fraction` instead.
 MAIN_COUPLING_ZERO_TOL = 1e-12
 
+# Default of `weak_main_fraction` here and in the OBE builders: warn when the main coupling
+# is below this fraction of the strongest element of its coupling matrix.
+DEFAULT_WEAK_MAIN_FRACTION = 1e-2
+
 __all__ = [
     "generate_coupling_matrix",
     "generate_coupling_field",
@@ -598,7 +602,7 @@ def generate_coupling_field(
     relative_coupling: float = 1e-3,
     absolute_coupling: float = 1e-6,
     normalize_pol: bool = True,
-    weak_main_fraction: float = 1e-2,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
     _dressed: Optional[
         Tuple[
             Sequence[states.CoupledState],
@@ -630,16 +634,17 @@ def generate_coupling_field(
             [Ex, Ey, Ez]. Defaults to None, which uses [0, 0, 1].
         pol_vecs (Sequence[npt.NDArray[np.complex128]] | None): Additional polarization
             vectors to include. Defaults to None (empty list).
-        relative_coupling (float): Threshold for coupling relative to main coupling.
-            States with |coupling/main_coupling| < relative_coupling are excluded.
-            Defaults to 1e-3.
-        absolute_coupling (float): Absolute threshold for coupling strength. States
-            with |coupling| < absolute_coupling are excluded. Defaults to 1e-6.
+        relative_coupling (float): Threshold relative to the strongest coupling of the
+            same polarization, not to the main coupling. Couplings below
+            relative_coupling * strongest are set to zero. Defaults to 1e-3.
+        absolute_coupling (float): Couplings with |coupling| < absolute_coupling are set
+            to zero. Defaults to 1e-6.
         normalize_pol (bool): If True, normalize polarization vectors. Defaults to True.
         weak_main_fraction (float): Warn when |main_coupling| falls below this fraction of
             the strongest element of the coupling matrix. main_coupling is the Rabi
             normalization reference, so a mixing-only main pair silently inflates every
-            Rabi rate. Defaults to 1e-2.
+            Rabi rate. Pass 0 to silence this warning. A main pair that is pruned from
+            the coupling matrix warns whatever the value. Defaults to 1e-2.
         _dressed (tuple | None): Optionally supply already field-dressed
             (ground_states, excited_states, ground_main, excited_main) to avoid repeating
             the state assignment. Internal use.
@@ -650,8 +655,9 @@ def generate_coupling_field(
 
     Raises:
         TypeError: If pol_main or pol_vecs are not numpy arrays with correct dtype
-        ValueError: If the mixed-state matrix element between the main states vanishes,
-            i.e. the transition is driven neither directly nor via field mixing.
+        ValueError: If weak_main_fraction is negative or nan, or if the mixed-state
+            matrix element between the main states vanishes, i.e. the transition is
+            driven neither directly nor via field mixing.
 
     Notes:
         Whether a transition is allowed is decided by the magnitude of the *mixed-state*
@@ -661,6 +667,12 @@ def generate_coupling_field(
         numeric test reduces exactly to the selection rules, since P, F and mF remain
         good quantum numbers there.
     """
+    # written so that nan fails too
+    if not weak_main_fraction >= 0:
+        raise ValueError(
+            f"weak_main_fraction must be zero or positive, got {weak_main_fraction}"
+        )
+
     # Initialize default values
     if pol_main is None:
         pol_main = np.array([0, 0, 1], dtype=np.complex128)
@@ -765,7 +777,7 @@ def generate_coupling_field(
     # divided by it when the symbolic Hamiltonian is built. A main pair that is only
     # weakly allowed (e.g. driveable solely through field mixing) therefore inflates
     # every Rabi rate in the system without any other visible symptom.
-    if couplings and weak_main_fraction > 0:
+    if couplings:
         # compare against the matrix built with pol_main where possible: ME_main is
         # evaluated for pol_main, and pruning is applied per matrix, so mixing
         # polarizations here would compare unrelated scales
@@ -787,16 +799,31 @@ def generate_coupling_field(
         pruned = abs(ME_main) < max(
             absolute_coupling, relative_coupling * strongest
         )
-        if strongest > 0 and abs(ME_main) < weak_main_fraction * strongest:
+        # A pruned main pair is not in the coupling matrix at all. That is a different
+        # problem from a weak one, so weak_main_fraction must not be able to silence it.
+        if strongest == 0:
             warnings.warn(
-                (
-                    "the main coupling element has been pruned from the coupling matrix "
-                    "by relative_coupling/absolute_coupling, so the nominal main "
-                    "transition is not driven at all. "
-                    if pruned
-                    else ""
-                )
-                + f"main coupling {ground_main.largest} -> {excited_main.largest} is weak: "
+                f"every coupling has been pruned from the coupling matrix by "
+                f"relative_coupling={relative_coupling:g}/"
+                f"absolute_coupling={absolute_coupling:g}, so nothing is driven: "
+                f"|main_coupling| = {abs(ME_main):.3e}.",
+                stacklevel=2,
+            )
+        elif pruned:
+            warnings.warn(
+                f"the main coupling {ground_main.largest} -> {excited_main.largest} has "
+                f"been pruned from the coupling matrix by relative_coupling/"
+                f"absolute_coupling, so the nominal main transition is not driven at all: "
+                f"|main_coupling| = {abs(ME_main):.3e}, the strongest coupling in the "
+                f"matrix is {strongest:.3e}. main_coupling still divides the whole "
+                f"coupling matrix. Pass a more strongly coupled ground_main/excited_main "
+                f"pair. The thresholds are arguments of generate_coupling_field; the OBE "
+                f"builders use its defaults.",
+                stacklevel=2,
+            )
+        elif abs(ME_main) < weak_main_fraction * strongest:
+            warnings.warn(
+                f"main coupling {ground_main.largest} -> {excited_main.largest} is weak: "
                 f"|main_coupling| = {abs(ME_main):.3e} is only "
                 f"{abs(ME_main) / strongest:.2e} of the strongest coupling "
                 f"({strongest:.3e}) in the matrix. main_coupling divides the whole "
@@ -837,7 +864,7 @@ def generate_coupling_field_automatic(
     relative_coupling: float = 1e-3,
     absolute_coupling: float = 1e-6,
     normalize_pol: bool = True,
-    weak_main_fraction: float = 1e-2,
+    weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
 ) -> CouplingFields:
     """Calculate the coupling fields for a transition for one or multiple
     polarizations.
@@ -857,6 +884,10 @@ def generate_coupling_field_automatic(
         absolute_coupling (float): minimum absolute coupling, set
                                             smaller couplings to zero.
                                             Defaults to 1e-6.
+        normalize_pol (bool): normalize the polarization vectors. Defaults to True.
+        weak_main_fraction (float): warn when the main coupling is below this fraction
+                                            of the strongest one, 0 to silence, see
+                                            generate_coupling_field. Defaults to 1e-2.
 
     Returns:
         dictionary: CouplingFields dataclass with the coupling information.
