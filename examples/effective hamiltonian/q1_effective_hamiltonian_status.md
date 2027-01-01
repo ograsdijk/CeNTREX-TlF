@@ -2,6 +2,12 @@
 
 This document summarizes the current `Q1_F1_1o2_F0` fixed-basis compact-interpolated effective Hamiltonian work and the validation notebooks/scripts in this folder.
 
+> The time-dependent numbers below are from before the detuning sign and laser intensity fixes
+> in `prepare_lindblad_safe_compact_interpolated_model` (see `CHANGELOG.md`) and have not been
+> recalculated. The instantaneous-basis reference applies no shift to a common laser frequency
+> and no scaling to a common intensity, so it does not describe the same fixed laser as the
+> corrected model.
+
 ## Goal
 
 The goal is to propagate a compact Lindblad/OBE model in one fixed reference basis while the electric field changes. This avoids rebuilding and re-diagonalizing the compact system at every RHS call, while keeping the model close to the direct compact calculation at each field.

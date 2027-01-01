@@ -43,7 +43,13 @@ MAIN_COUPLING_ZERO_TOL = 1e-12
 # is below this fraction of the strongest element of its coupling matrix.
 DEFAULT_WEAK_MAIN_FRACTION = 1e-2
 
+
+class WeakMainCouplingWarning(UserWarning):
+    """The main pair is weak or pruned, which makes it a poor Rabi rate reference."""
+
+
 __all__ = [
+    "WeakMainCouplingWarning",
     "generate_coupling_matrix",
     "generate_coupling_field",
     "generate_coupling_field_automatic",
@@ -819,6 +825,7 @@ def generate_coupling_field(
                 f"coupling matrix. Pass a more strongly coupled ground_main/excited_main "
                 f"pair. The thresholds are arguments of generate_coupling_field; the OBE "
                 f"builders use its defaults.",
+                WeakMainCouplingWarning,
                 stacklevel=2,
             )
         elif abs(ME_main) < weak_main_fraction * strongest:
@@ -833,6 +840,7 @@ def generate_coupling_field(
                 f"normalization cancels. Pass a more strongly coupled "
                 f"ground_main/excited_main pair, or set weak_main_fraction=0 to "
                 f"silence this.",
+                WeakMainCouplingWarning,
                 stacklevel=2,
             )
 

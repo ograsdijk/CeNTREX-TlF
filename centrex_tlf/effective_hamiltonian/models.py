@@ -62,6 +62,8 @@ class PreparedInterpolatedEffectiveHamiltonianModel:
     # patch a second time. Optional only so that hand-constructed models remain
     # valid; the preparation path always populates it.
     patch_transition_frequencies: np.ndarray | None = None
+    # Main coupling that each patch's h_opt is divided by.
+    patch_main_couplings: np.ndarray | None = None
     keep_diagnostics: bool = True
     grid_variation_diagnostics: dict[str, object] | None = None
 
@@ -224,6 +226,10 @@ class PreparedLindbladSafeCompactInterpolatedHamiltonianModel:
     patches: tuple[LindbladSafeCompactInterpolatedPatch, ...]
     keep_diagnostics: bool = True
     grid_variation_diagnostics: dict[str, object] | None = None
+    # Main coupling at each field point. The Rabi rate of this model is the one of the
+    # main pair at master_field, so power conversions need reference_main_coupling.
+    patch_main_couplings: np.ndarray | None = None
+    reference_main_coupling: complex | None = None
 
     @property
     def n_effective_states(self) -> int:

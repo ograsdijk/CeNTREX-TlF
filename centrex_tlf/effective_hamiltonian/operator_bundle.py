@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Sequence
 
 import numpy as np
 
-from centrex_tlf import couplings, lindblad, states, transitions
-from centrex_tlf.couplings.coupling_matrix import coupling_element
+from centrex_tlf import lindblad
 from centrex_tlf.effective_hamiltonian._decay import _jump_rate_operator
 from centrex_tlf.effective_hamiltonian._superoperators import (
     _dissipator_superoperator,
@@ -15,10 +13,7 @@ from centrex_tlf.effective_hamiltonian._superoperators import (
     _transform_superoperator,
     _unitary_superoperator,
 )
-from centrex_tlf.effective_hamiltonian._utility import (
-    _dominant_state_index,
-    _symmetrize,
-)
+from centrex_tlf.effective_hamiltonian._utility import _symmetrize
 
 
 @dataclass
@@ -162,81 +157,15 @@ def _transform_operator_bundle(
     )
 
 
-def _operator_from_transition(
-    qn_full: Sequence[states.CoupledState],
-    ground_states: Sequence[states.CoupledState],
-    excited_states: Sequence[states.CoupledState],
-    transition_selector: couplings.TransitionSelector,
-) -> tuple[np.ndarray, complex, int, int]:
-    if transition_selector.ground_main is None or transition_selector.excited_main is None:
-        raise ValueError("Transition selector must contain ground_main and excited_main states")
-
-    ground_main_index = _dominant_state_index(transition_selector.ground_main, qn_full)
-    excited_main_index = _dominant_state_index(transition_selector.excited_main, qn_full)
-    qn_coupling = [
-        (1.0 * state if isinstance(state, states.CoupledBasisState) else state)
-        for state in qn_full
-    ]
-    ground_coupling = [
-        (1.0 * state if isinstance(state, states.CoupledBasisState) else state)
-        for state in ground_states
-    ]
-    excited_coupling = [
-        (1.0 * state if isinstance(state, states.CoupledBasisState) else state)
-        for state in excited_states
-    ]
-    ground_main_state = qn_coupling[ground_main_index]
-    excited_main_state = qn_coupling[excited_main_index]
-    main_coupling = coupling_element(
-        ground_main_state,
-        excited_main_state,
-        pol_vec=transition_selector.polarizations[0],
-        normalize_pol=True,
+def _compact_transition_frequency(system: lindblad.utils_setup.OBESystem) -> float:
+    """Line frequency of the main pair the builder used, which can differ from the
+    pair in the transition selector."""
+    main = system.couplings_original[0]
+    qn = list(system.QN_original)
+    energies = np.real(np.diag(np.asarray(system.H_int, dtype=np.complex128)))
+    return float(
+        energies[qn.index(main.excited_main)] - energies[qn.index(main.ground_main)]
     )
-    if main_coupling == 0:
-        raise ValueError("Main optical matrix element is zero in the fixed basis")
-
-    optical_matrix = couplings.generate_coupling_matrix(
-        qn_coupling,
-        ground_coupling,
-        excited_coupling,
-        pol_vec=np.asarray(transition_selector.polarizations[0], dtype=np.complex128),
-        reduced=False,
-        normalize_pol=True,
-    )
-    return (
-        np.asarray(optical_matrix / main_coupling, dtype=np.complex128),
-        complex(main_coupling),
-        ground_main_index,
-        excited_main_index,
-    )
-
-
-def _compact_transition_frequency(
-    system: lindblad.utils_setup.OBESystem,
-    *,
-    transition: transitions.OpticalTransition,
-    optical_polarization: couplings.Polarization,
-) -> float:
-    transition_selector = couplings.generate_transition_selectors(
-        transitions=[transition],
-        polarizations=[[optical_polarization]],
-    )[0]
-    qn_full = list(system.QN_original)
-    ground_states = [
-        state for state in qn_full if state.largest.electronic_state == states.ElectronicState.X
-    ]
-    excited_states = [
-        state for state in qn_full if state.largest.electronic_state == states.ElectronicState.B
-    ]
-    _, _, ground_main_index, excited_main_index = _operator_from_transition(
-        qn_full,
-        ground_states,
-        excited_states,
-        transition_selector,
-    )
-    diag = np.real(np.diag(np.asarray(system.H_int, dtype=np.complex128)))
-    return float(diag[excited_main_index] - diag[ground_main_index])
 
 
 def _shift_bundle_to_common_frequency_frame(
@@ -248,7 +177,9 @@ def _shift_bundle_to_common_frequency_frame(
     delta_omega = float(delta_omega)
     if abs(delta_omega) <= 1e-18:
         return replace(bundle, omega_reference=float(common_omega_reference))
-    correction = float(delta_omega) * np.asarray(bundle.h_det, dtype=np.complex128)
+    # h_det multiplies the detuning, laser minus line. For a laser fixed relative to
+    # the reference line, a line higher by delta_omega has a detuning lower by it.
+    correction = -delta_omega * np.asarray(bundle.h_det, dtype=np.complex128)
     return replace(
         bundle,
         omega_reference=float(common_omega_reference),
@@ -256,3 +187,24 @@ def _shift_bundle_to_common_frequency_frame(
         h_full_internal=_symmetrize(np.asarray(bundle.h_full_internal, dtype=np.complex128) + correction),
         h_lab_internal=_symmetrize(np.asarray(bundle.h_lab_internal, dtype=np.complex128) + correction),
     )
+
+
+def _scale_bundle_to_reference_intensity(
+    bundle: OperatorBundle,
+    *,
+    main_coupling: complex,
+    reference_main_coupling: complex,
+) -> OperatorBundle:
+    """Express the optical coupling per Rabi rate of the reference-field main pair.
+
+    Each bundle is built with its couplings divided by the main coupling at its own
+    field, so equal Rabi rates at two fields are different laser fields. The ratio is
+    kept complex: it also undoes the phase (or sign) that the division introduced.
+    """
+    ratio = complex(main_coupling) / complex(reference_main_coupling)
+    h_opt = np.array(bundle.h_opt, dtype=np.complex128)
+    excited = np.zeros(h_opt.shape[0], dtype=bool)
+    excited[np.asarray(bundle.excited_indices, dtype=np.int64)] = True
+    h_opt[np.ix_(~excited, excited)] *= ratio
+    h_opt[np.ix_(excited, ~excited)] *= np.conj(ratio)
+    return replace(bundle, h_opt=h_opt)
