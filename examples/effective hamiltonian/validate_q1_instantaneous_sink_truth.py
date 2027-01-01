@@ -13,10 +13,15 @@ from scipy.integrate import solve_ivp
 
 from centrex_tlf import transitions, couplings
 from centrex_tlf.effective_hamiltonian import (
+    build_compact_reference_decomposed_bundle,
     prepare_lindblad_safe_compact_interpolated_model,
     prepare_instantaneous_interpolated_effective_model,
 )
 from centrex_tlf.effective_hamiltonian._superoperators import _hamiltonian_superoperator
+from centrex_tlf.effective_hamiltonian.operator_bundle import (
+    _compact_transition_frequency,
+    _scale_bundle_to_reference_intensity,
+)
 
 
 PATCH_POINTS_VCM = [0.0, 5.0, 7.0, 7.5, 8.0, 10.0, 20.0, 30.0, 40.0, 50.0]
@@ -126,9 +131,31 @@ def precompute_candidate(model) -> dict[str, Any]:
     }
 
 
+def line_and_main_coupling(field: float) -> tuple[float, complex]:
+    """Line frequency and coupling of the main pair from a direct build at one field."""
+    system, _ = build_compact_reference_decomposed_bundle(
+        transition=transitions.Q1_F1_1o2_F0,
+        optical_polarization=couplings.polarization_Z,
+        electric_field=(0.0, 0.0, float(field)),
+        magnetic_field=B_FIELD,
+    )
+    return _compact_transition_frequency(system), complex(system.couplings[0].main_coupling)
+
+
 def precompute_instantaneous_reference(model) -> dict[str, Any]:
     fields = np.asarray(model.field_points, dtype=np.float64)
-    bundles = tuple(patch.bundle for patch in model.patches)
+    # The patches refer to the line and the main coupling at their own field. A laser with
+    # fixed frequency and intensity needs the change of both relative to the master field.
+    line_frequencies, main_couplings = zip(*(line_and_main_coupling(field) for field in fields))
+    master_frequency, master_coupling = line_and_main_coupling(MASTER_FIELD_VCM)
+    bundles = tuple(
+        _scale_bundle_to_reference_intensity(
+            patch.bundle,
+            main_coupling=main_coupling,
+            reference_main_coupling=master_coupling,
+        )
+        for patch, main_coupling in zip(model.patches, main_couplings)
+    )
     h_internal_superops = tuple(
         _hamiltonian_superoperator(np.asarray(bundle.h_internal, dtype=np.complex128))
         for bundle in bundles
@@ -149,9 +176,6 @@ def precompute_instantaneous_reference(model) -> dict[str, Any]:
         np.asarray(bundle.dissipator_superoperator(), dtype=np.complex128)
         for bundle in bundles
     )
-    omega_references = np.array([float(bundle.omega_reference) for bundle in bundles], dtype=np.float64)
-    master_index = int(np.argmin(np.abs(fields - MASTER_FIELD_VCM)))
-    common_omega_reference = float(omega_references[master_index])
     return {
         "kind": "instantaneous_with_gauge_and_sinks",
         "include_gauge": True,
@@ -162,8 +186,7 @@ def precompute_instantaneous_reference(model) -> dict[str, Any]:
         "gauge_superops": gauge_superops,
         "dissipator_superops": dissipator_superops,
         "jump_rates": tuple(bundle.jump_rate_operator() for bundle in bundles),
-        "omega_references": omega_references,
-        "common_omega_reference": common_omega_reference,
+        "line_shifts": np.asarray(line_frequencies, dtype=np.float64) - master_frequency,
         "ground_indices": np.asarray(model.ground_indices, dtype=np.int64),
         "sink_indices": np.asarray(model.sink_indices, dtype=np.int64),
         "excited_indices": np.asarray(model.excited_indices, dtype=np.int64),
@@ -186,10 +209,8 @@ def candidate_liouvillian(data: dict[str, Any], field: float, field_dot: float) 
 
 def instantaneous_liouvillian(data: dict[str, Any], field: float, field_dot: float) -> np.ndarray:
     fields = np.asarray(data["fields"], dtype=np.float64)
-    detuning = DETUNING + (
-        interpolate_scalar(fields, data["omega_references"], field)
-        - float(data["common_omega_reference"])
-    )
+    # laser minus line, so a line that moves up lowers the detuning
+    detuning = DETUNING - interpolate_scalar(fields, data["line_shifts"], field)
     gauge_term = (
         float(field_dot) * interpolate_matrix(fields, data["gauge_superops"], field)
         if bool(data.get("include_gauge", True))
@@ -487,6 +508,12 @@ def main() -> None:
         choices=["production", "uniform_5", "uniform_2p5", "uniform_1p25"],
     )
     parser.add_argument("--gauge-ablation", action="store_true")
+    parser.add_argument(
+        "--fixed-basis-reference-points",
+        type=int,
+        default=0,
+        help="also compare the candidates with the fixed-basis model on this many field points",
+    )
     parser.add_argument("--json-out", type=pathlib.Path, default=None)
     args = parser.parse_args()
     if args.reference_points < 3:
@@ -504,6 +531,12 @@ def main() -> None:
         name: solve_case_data(name, field_at, field_dot_at, reference_data, rho0_reference)
         for name, field_at, field_dot_at in default_cases()
     }
+
+    fixed_basis_data = None
+    if args.fixed_basis_reference_points:
+        fixed_basis_data = precompute_candidate(
+            build_candidate_model(np.linspace(0.0, 50.0, args.fixed_basis_reference_points))
+        )
 
     candidate_outputs: list[dict[str, Any]] = []
     for grid_name in args.candidate_grids:
@@ -523,6 +556,11 @@ def main() -> None:
                     candidate_data,
                     reference_data,
                     solved_reference_cases=solved_reference_cases,
+                ),
+                "results_vs_fixed_basis": (
+                    run_candidate_vs_reference(candidate_data, fixed_basis_data)
+                    if fixed_basis_data is not None
+                    else None
                 ),
             }
         )

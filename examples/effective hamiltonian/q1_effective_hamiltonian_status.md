@@ -2,11 +2,10 @@
 
 This document summarizes the current `Q1_F1_1o2_F0` fixed-basis compact-interpolated effective Hamiltonian work and the validation notebooks/scripts in this folder.
 
-> The time-dependent numbers below are from before the detuning sign and laser intensity fixes
-> in `prepare_lindblad_safe_compact_interpolated_model` (see `CHANGELOG.md`) and have not been
-> recalculated. The instantaneous-basis reference applies no shift to a common laser frequency
-> and no scaling to a common intensity, so it does not describe the same fixed laser as the
-> corrected model.
+> The time-dependent numbers were recalculated on 2027-01-01, after the detuning sign and laser
+> intensity fixes in `prepare_lindblad_safe_compact_interpolated_model` (see `CHANGELOG.md`).
+> Of the validation files, only `validate_q1_instantaneous_sink_truth.py` is still in this folder.
+> The static results are from before and have not been repeated.
 
 ## Goal
 
@@ -24,6 +23,7 @@ For each patch field:
 - Embed/reorder the compact basis into a common fixed layout.
 - Align the local compact basis to the fixed reference gauge.
 - Shift the optical frame into one common laser-frequency reference.
+- Scale the optical coupling to one common laser intensity.
 - Store Hamiltonian pieces and dissipator data for interpolation.
 
 At runtime:
@@ -90,12 +90,8 @@ Static dynamics agreement is also at numerical precision when comparing the fixe
 
 ## Time-Dependent Validation
 
-Time-dependent validation is in:
-
-- `validate_q1_time_dependent_recycling_kernel.py`
-- `q1_time_dependent_recycling_kernel_validation.ipynb`
-- `validate_q1_instantaneous_sink_truth.py`
-- `q1_instantaneous_sink_truth_validation.ipynb`
+Time-dependent validation is in `validate_q1_instantaneous_sink_truth.py`. It compares with both
+references below.
 
 The candidate is:
 
@@ -151,7 +147,11 @@ exact continuous direct compact OBE rebuilt at every solver step
 
 This means the time-dependent comparison measures the candidate production patch-grid interpolation against a much denser direct compact interpolation. It is a practical convergence reference, not an analytic exact solution.
 
-Increasing `--reference-points` makes this reference closer to the continuous direct compact model but increases setup time.
+In `validate_q1_instantaneous_sink_truth.py` this reference is the same fixed-basis model on a uniform
+grid, chosen with `--fixed-basis-reference-points`. It cannot show errors that both grids share, such
+as a wrong detuning sign; the instantaneous-basis reference can.
+
+Increasing the number of points makes this reference closer to the continuous direct compact model but increases setup time.
 
 ### Instantaneous-Basis Sink Reference
 
@@ -165,7 +165,6 @@ This reference is implemented in:
 
 ```text
 validate_q1_instantaneous_sink_truth.py
-q1_instantaneous_sink_truth_validation.ipynb
 ```
 
 At each reference field it builds the instantaneous compact basis and stores:
@@ -183,6 +182,11 @@ H(t) = H_inst(E(t)) + H_gauge(E(t), dE/dt)
 
 where the gauge term accounts for motion of the instantaneous basis.
 
+The laser has a fixed frequency and intensity, set at the master field of `10 V/cm`. The instantaneous
+model itself refers the detuning and the Rabi rate to the main pair at each field, so the script
+corrects both: the detuning by the line shift (-0.83 MHz from 10 to 50 V/cm) and the coupling by the
+change of the main coupling (0.278 to 0.120).
+
 For this Q1 setup, the sink channels correspond to omitted lower:
 
 ```text
@@ -196,99 +200,72 @@ This is still not a full physical-basis all-`J` OBE. It is the best practical co
 
 ## Current Time-Dependent Results
 
-Using:
+Command:
 
 ```text
-validate_q1_time_dependent_recycling_kernel.py --reference-points 41
+validate_q1_instantaneous_sink_truth.py --reference-points 41 --fixed-basis-reference-points 41
 ```
 
-the current results are approximately:
+Relative errors of the production grid, except for the sink population:
 
-```text
-linear ramp 0 -> 50 V/cm:
-  photons relative error          ~ 7.8e-4
-  excited integral relative error ~ 7.8e-4
-  max excited trace relative err  ~ 1.6e-3
-  final excited relative error    ~ 1.4e-2
+| Reference | Case | Photons | Max excited trace | Final excited | Final sink (absolute) |
+|---|---|---|---|---|---|
+| Instantaneous basis | ramp 0 -> 50 V/cm | 3.5e-4 | 2.2e-4 | 1.1e-3 | 4.7e-7 |
+| Instantaneous basis | sinusoid 25 +/- 20 V/cm | -5.1e-4 | 7.1e-4 | 1.7e-3 | 1.1e-6 |
+| Dense fixed basis | ramp 0 -> 50 V/cm | 3.6e-4 | 2.2e-4 | 1.4e-3 | 4.7e-7 |
+| Dense fixed basis | sinusoid 25 +/- 20 V/cm | -5.0e-4 | 7.0e-4 | 1.7e-3 | 1.1e-6 |
 
-sinusoid 25 +/- 20 V/cm:
-  photons relative error          ~ 1.1e-3
-  excited integral relative error ~ 1.1e-3
-  max excited trace relative err  ~ 1.2e-2
-  final excited relative error    ~ 1.3e-3
-```
+The excited integral has the same relative errors as the photons. Final excited-state errors look
+larger because the final excited population is small.
 
-The integrated observables are the most reliable validation metrics. Final excited-state relative error can look larger because the final excited population is small.
-
-Using the instantaneous-basis sink reference:
-
-```text
-validate_q1_instantaneous_sink_truth.py --reference-points 41
-```
-
-the current results are approximately:
-
-```text
-linear ramp 0 -> 50 V/cm:
-  photons relative error          ~ 2.6e-3
-  excited integral relative error ~ 2.6e-3
-  max excited trace relative err  ~ 2.9e-3
-  final excited relative error    ~ 3.8e-2
-  final sink absolute error       ~ 1.1e-7
-
-sinusoid 25 +/- 20 V/cm:
-  photons relative error          ~ 1.5e-3
-  excited integral relative error ~ 1.5e-3
-  max excited trace relative err  ~ 4.8e-2
-  final excited relative error    ~ 2.5e-2
-  final sink absolute error       ~ 6.0e-8
-```
-
-An ablation run against a 21-point instantaneous-basis sink reference:
+Finer candidate grids and the gauge term, against a 21-point instantaneous-basis reference:
 
 ```text
 validate_q1_instantaneous_sink_truth.py --reference-points 21 \
   --candidate-grids production uniform_2p5 uniform_1p25 --gauge-ablation
 ```
 
-showed:
+| Photons, relative | Ramp | Sinusoid |
+|---|---|---|
+| production grid | 2.3e-4 | -5.2e-4 |
+| uniform 2.5 V/cm | -7.6e-5 | -4.2e-5 |
+| uniform 1.25 V/cm | -1.3e-4 | -1.9e-5 |
+| reference with against without gauge term | -1.4e-2 | -2.5e-2 |
 
-```text
-linear ramp 0 -> 50 V/cm:
-  production photons/excited integral rel ~ 2.93e-3
-  uniform_2p5 photons/excited integral rel ~ 1.84e-3
-  uniform_1p25 photons/excited integral rel ~ 2.15e-3
+The gauge term is a percent-level effect here and cannot be left out of the instantaneous-basis model.
 
-sinusoid 25 +/- 20 V/cm:
-  production photons/excited integral rel ~ 1.37e-3
-  uniform_2p5 photons/excited integral rel ~ 4.51e-4
-  uniform_1p25 photons/excited integral rel ~ 2.53e-4
-```
+The same comparison shows that both corrections for the fixed laser matter (production grid, 21-point
+reference). If the reference has
 
-The gauge ablation on the same 21-point instantaneous reference showed:
+| | Ramp | Sinusoid |
+|---|---|---|
+| both corrections | 2.3e-4 | -5.2e-4 |
+| no line shift | 4.8e-3 | 4.2e-3 |
+| the line shift with the opposite sign | 1.2e-2 | 1.0e-2 |
+| no intensity scaling | 3.2e-2 | 3.6e-2 |
 
-```text
-with gauge vs without gauge:
-  linear ramp photons/excited integral rel ~ 9.6e-3
-  sinusoid photons/excited integral rel    ~ 2.8e-2
-```
-
-So the moving-basis gauge Hamiltonian is a percent-level effect for these trajectories and is not optional for the instantaneous-basis truth model.
+the photon errors are as listed.
 
 ## Interpretation
 
 The static validation is now very strong: the full recycling-kernel path reproduces the direct aligned compact collapse-operator representation at numerical precision.
 
-The time-dependent errors are now likely interpolation/reference-model differences from the production patch grid and the choice of fixed versus instantaneous basis. The candidate uses 10 production patch points; the dense references use up to 41 fields. Errors at the `1e-3` level in integrated observables are plausible for this grid.
+The time-dependent errors come from the production patch grid. Both references give the same errors,
+and a uniform 2.5 V/cm grid reduces them to about 1e-4 or less. At that level the 21-point reference
+limits the comparison: its own grid is 2.5 V/cm too.
 
-Densifying the candidate grid clearly improves the sinusoidal trajectory. The ramp error is not monotonic across the tested candidate grids, so that case is not explained by candidate patch density alone. It likely also contains fixed-basis versus instantaneous-basis and reference interpolation effects.
+Both references use the same excited levels as the candidate, so they cannot show what the left-out
+levels contribute. For Q(1) F1'=3/2 F'=1 at 200 V/cm that is large: the opposite-parity levels raise the
+photons from 0.278 to 0.320, and F'=2 to 0.329 (`examples/lindblad/q1_adiabatic_dressed_frame.ipynb`).
+The model keeps the opposite-parity levels by default (`retain_opposite_parity_levels`), and all numbers
+above include them; the F'=2 levels stay left out. For Q(1) F1'=1/2 F'=0 the opposite parity changes the
+photons by about 0.1% at most up to 50 V/cm.
 
 ## Next Steps
 
 Likely next improvements:
 
 - Increase or adapt the production patch grid where field dependence is strongest.
-- Compare time-dependent results against multiple dense reference grids, e.g. 21, 41, 81 points, to estimate reference convergence.
+- Compare with an 81-point reference to estimate the error of the references themselves.
 - Add targeted patch points along actual experimental field trajectories.
-- Route the fixed-basis interpolated `OperatorBundle` into the Rust OBE path if performance becomes the bottleneck.
 - Audit the older superoperator override path separately, since it can differ from the stored collapse-operator representation at some fields.
