@@ -569,7 +569,7 @@ hardware. Summary tables are in `README.md` under "Benchmarks".
 ## Sanity checks worth running
 
 - `np.trace(rho)` stays 1 to ~1e-9 across the trajectory. If it drifts, decay is leaving the
-  modelled manifold.
+  modelled manifold. This says nothing about `solver="dyson"`, which corrects the trace at every step.
 - The number of levels and the X/B split match expectations.
 - Line positions computed from `H_symbolic` match an independent
   `generate_reduced_B_hamiltonian` calculation at the same field.
