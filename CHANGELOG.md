@@ -16,9 +16,12 @@
   step is chosen from `abstol + reltol` or fixed with `dyson_step`. Defaults are unchanged. See
   "Dyson-series solver" in `README_OBE_SOLVER.md` for timings and limits. Requires a rebuilt
   extension.
+- Benchmark tables for the CPU and GPU solvers in `README.md`, with the hardware they were measured on.
 
 ### Fixed
 
+- The package metadata lists the supported Python versions, 3.10 to 3.14. The badge in the README
+  showed "missing" without them; it updates with the next release.
 - Optical couplings are correct when a static electric or magnetic field has a y component, such
   as the Earth's field. The dipole elements count the y component of the polarization with the
   opposite sign, and the coupling builder only cancelled that for states with real amplitudes.
