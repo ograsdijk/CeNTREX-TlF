@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.6
+
+Two new solvers, `dop853` and `dyson`, and a fix for optical couplings in
+a static field with a y component. Defaults and constants are unchanged.
 
 ### Added
 
@@ -21,7 +24,7 @@
 ### Fixed
 
 - The package metadata lists the supported Python versions, 3.10 to 3.14. The badge in the README
-  showed "missing" without them; it updates with the next release.
+  showed "missing" without them.
 - Optical couplings are correct when a static electric or magnetic field has a y component, such
   as the Earth's field. The dipole elements count the y component of the polarization with the
   opposite sign, and the coupling builder only cancelled that for states with real amplitudes.
