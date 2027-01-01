@@ -268,7 +268,10 @@ pub(in crate::lindblad) fn solve<O: OdeOutput>(
     let auto = policy == DensityReduction::Auto;
     let eligible = rhs.mode == ExecutionMode::ExperimentalStructuredSparseDenseDiagSoaSingleUnpack
         && rhs.plan.cpu_kernel.is_avx2_fma()
-        && matches!(solver, OdeSolver::Dopri5 | OdeSolver::Tsit5)
+        && matches!(
+            solver,
+            OdeSolver::Dopri5 | OdeSolver::Tsit5 | OdeSolver::Dop853
+        )
         && rhs.stop_event.is_none();
     if policy != DensityReduction::Off && eligible && y0.len() == rhs.dim() {
         if let Some(blocks) = rhs.blocks.get_or_init(|| Blocks::new(rhs.plan, auto)) {
@@ -302,7 +305,7 @@ pub(in crate::lindblad) fn solve<O: OdeOutput>(
         }
     }
     if policy == DensityReduction::On {
-        return Err("density_reduction=on requires structured AVX2/FMA dopri5 or tsit5 without a stop event".into());
+        return Err("density_reduction=on requires structured AVX2/FMA dopri5, tsit5 or dop853 without a stop event".into());
     }
     solve_with_workspace(rhs, y0, t0, t1, options, output, solver, workspace)
 }

@@ -35,7 +35,7 @@ and unpacks the density matrix once per RHS call. During preparation,
 The AVX2/FMA kernel uses precompiled rows for common system sizes and a dynamic
 width for other sizes. No per-system compilation is required.
 
-DOPRI5 and Tsit5 also vectorize stage arithmetic and single-trajectory error
+DOPRI5, Tsit5 and DOP853 also vectorize stage arithmetic and single-trajectory error
 estimation on AVX2 CPUs. For loosely connected systems the default
 `density_reduction="auto"` can skip identically zero coherences. See the
 [eligibility rules](README_OBE_SOLVER.md#adaptive-cpu-density-reduction) and
@@ -48,7 +48,7 @@ result = lindblad.solve_lindblad(prepared, rho0, (0.0, t_end))
 ```
 
 For several initial states with the same drive, start with independent stepping
-(`simd_lanes=1`). On AVX2/FMA CPUs, `dopri5` and `tsit5` can also group 2, 4 or
+(`simd_lanes=1`). On AVX2/FMA CPUs, `dopri5`, `tsit5` and `dop853` can also group 2, 4 or
 8 trajectories per worker. For example, with 32 initial states and eight workers,
 try four lanes and compare against the default.
 
@@ -63,6 +63,10 @@ Each group shares a step size. Detuning scans can be grouped the same way with
 `simd_lanes="auto"`, which groups only when that should be faster. The [solver guide](README_OBE_SOLVER.md#optional-simd-across-initial-states)
 covers lane selection and [CPU kernel choices](README_OBE_SOLVER.md#packed-dsu-cpu-kernels).
 All eight D/S/U combinations and `execution_mode="expanded_sparse"` remain available.
+
+`solver="dop853"` takes the same options as `dopri5` and is usually 1.3 to 1.9x faster at the
+same tolerance, except for drives with frequent polarization switching. See the
+[solver guide](README_OBE_SOLVER.md#dop853-solver).
 
 ### Repeated CUDA scans
 

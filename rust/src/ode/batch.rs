@@ -1,3 +1,4 @@
+use crate::ode::dop853::solve_dop853_with_workspace;
 use crate::ode::dopri5::solve_dopri5_with_workspace;
 use crate::ode::fixed::{solve_fixed_step, FixedStepper};
 use crate::ode::output::OdeOutput;
@@ -8,6 +9,7 @@ use crate::ode::{IntegralAugmentedRhs, OdeOptions, OdeRhs, OdeStats};
 pub enum OdeSolver {
     Dopri5,
     Tsit5,
+    Dop853,
     FixedDopri5,
     FixedRk2,
     FixedRk4,
@@ -18,11 +20,12 @@ impl OdeSolver {
         match value {
             "dopri5" => Ok(Self::Dopri5),
             "tsit5" => Ok(Self::Tsit5),
+            "dop853" => Ok(Self::Dop853),
             "fixed_dopri5" => Ok(Self::FixedDopri5),
             "fixed_rk2" => Ok(Self::FixedRk2),
             "fixed_rk4" => Ok(Self::FixedRk4),
             other => Err(format!(
-                "solver must be 'dopri5', 'tsit5', 'fixed_dopri5', 'fixed_rk2', or 'fixed_rk4', got {other:?}"
+                "solver must be 'dopri5', 'tsit5', 'dop853', 'fixed_dopri5', 'fixed_rk2', or 'fixed_rk4', got {other:?}"
             )),
         }
     }
@@ -100,6 +103,15 @@ pub(crate) fn solve_with_workspace<R: OdeRhs, O: OdeOutput>(
                 output,
                 workspace,
             ),
+            OdeSolver::Dop853 => solve_dop853_with_workspace(
+                &mut augmented_rhs,
+                &augmented_y0,
+                t0,
+                t1,
+                options,
+                output,
+                workspace,
+            ),
             OdeSolver::FixedDopri5 => solve_fixed_step(
                 &mut augmented_rhs,
                 &augmented_y0,
@@ -134,6 +146,9 @@ pub(crate) fn solve_with_workspace<R: OdeRhs, O: OdeOutput>(
             solve_dopri5_with_workspace(rhs, y0, t0, t1, options, output, workspace)
         }
         OdeSolver::Tsit5 => solve_tsit5_with_workspace(rhs, y0, t0, t1, options, output, workspace),
+        OdeSolver::Dop853 => {
+            solve_dop853_with_workspace(rhs, y0, t0, t1, options, output, workspace)
+        }
         OdeSolver::FixedDopri5 => {
             solve_fixed_step(rhs, y0, t0, t1, options, output, FixedStepper::Dopri5)
         }

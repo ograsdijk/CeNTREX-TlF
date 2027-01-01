@@ -1,5 +1,6 @@
 pub mod batch;
 pub mod common;
+pub mod dop853;
 pub mod dopri5;
 pub mod fixed;
 pub mod output;

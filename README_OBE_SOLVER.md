@@ -125,6 +125,7 @@ Current full OBE solver choices:
 | Solver | Status | Typical role |
 | --- | --- | --- |
 | `dopri5` | Recommended Rust solver | Custom Rust Dormand-Prince 5(4). Usually the first solver to try. |
+| `dop853` | Faster Rust alternative for fast coherences | Custom Rust Dormand-Prince 8(5,3). Usually 1.3 to 1.9x faster than `dopri5` and more accurate; not for frequent switching. See [DOP853 solver](#dop853-solver). |
 | `tsit5` | Recommended Rust alternative | Custom Rust Tsitouras 5(4). Useful for comparison and sometimes competitive for final-only outputs. |
 | `scipy_rk45` | SciPy RK45 path | SciPy RK45 using Rust matrix RHS callback. |
 | `scipy_bdf` | Stiff fallback | SciPy BDF using Rust packed RHS and optional exact sparse Jacobian path. |
@@ -132,8 +133,8 @@ Current full OBE solver choices:
 | `python_rk45` | Python/reference path | Python/reference RK45 implementation for correctness checks and debugging. |
 | `fixed_tsit5` | Optional batched CUDA solver | Prescribed fifth-order Tsitouras steps; explicit `dt`, no adaptive error control. |
 | `fixed_ck54` | Optional batched CUDA solver | Five-stage fourth-order low-storage Carpenter-Kennedy; explicit `dt`. |
-| `dense_eig` | Static-generator spectral propagation | CPU decomposition shared by all initial states and sample times; optional CUDA observable and full-density evaluation. |
-| `dyson` | Time-dependent drives, up to about 30 levels | Tabulated Dyson-series steps shared by all initial states of a parameter point; error estimate from two step lengths. |
+| `dense_eig` | Static-generator spectral propagation, up to about 38 levels | CPU decomposition shared by all initial states and sample times; optional CUDA observable and full-density evaluation. |
+| `dyson` | Time-dependent drives with several initial states per point, up to about 30 levels | Tabulated Dyson-series steps shared by all initial states of a parameter point; error estimate from two step lengths. |
 
 Native Rust stiff/BDF solving is not implemented. Use `scipy_bdf` or
 `scipy_radau` when a stiff fallback is needed.
@@ -269,6 +270,59 @@ discontinuities are not supported. The benchmark prototype's speedups do not
 establish the new native implementation's performance on every workload.
 Existing forward defaults and output routing remain unchanged.
 
+## DOP853 solver
+
+`solver="dop853"` is a drop-in alternative to `dopri5` on the CPU:
+
+```python
+result = lindblad.grid_scan(
+    prepared, rho0, t_span, scan={"detuning": detunings},
+    solver="dop853", reltol=1e-6, abstol=1e-8, dt=2e-9, simd_lanes="auto",
+)
+```
+
+The steps of an explicit solver are limited by stability: the detunings and level splittings make
+coherences oscillate fast, whatever the tolerance. A `dop853` step costs 12 right-hand-side
+evaluations instead of 6, but the stable step is about 3 to 4 times longer. That saves a quarter to
+a third of the evaluations in the scans below. Its higher order also makes it more accurate at the same tolerance, and
+tighter tolerances cost little.
+
+It supports everything `dopri5` does (all outputs, save times, terminal events, `density_reduction`,
+`simd_lanes`) except adjoint responses. The effective-Hamiltonian solvers accept it too. Each interval between steps that contains save times costs
+three extra evaluations.
+
+Time-dependent drives, `reltol=1e-6, abstol=1e-8`, one initial state per point, 16 threads. Speed is
+relative to `dopri5` with `simd_lanes=1`. The first five systems have smooth
+Gaussian passes. State cleanup 1 has beam passes with X/Z switching, rotational cooling phase
+modulation and polarization switching. Errors are the
+largest in any density-matrix entry at 21 times, in groups of four.
+
+| System | Levels | `dopri5`, `"auto"` | `dop853`, `"auto"` | Error, `dopri5` | Error, `dop853` |
+|---|---|---|---|---|---|
+| R(0) F1'=3/2 F'=2 | 10 | 2.5x | 3.3x | 3.9e-7 | 1.2e-7 |
+| Q(1) F1'=1/2 F'=0 | 17 | 2.0x | 3.1x | 8.4e-7 | 7.3e-7 |
+| P(2) F1'=3/2 F'=1 | 29 | 1.6x | 2.8x | 6.2e-6 | 5.7e-7 |
+| R(2) F1'=7/2 F'=3 | 38 | 1.8x | 2.6x | 3.5e-6 | 1.4e-6 |
+| R(3) F1'=7/2 F'=4 | 49 | not grouped | 1.5x, not grouped | 1.3e-5 | 2.4e-6 |
+| State cleanup 1 | 26 | not grouped | 1.0x, not grouped | 1.1e-5 | 1.7e-6 |
+| Rotational cooling | 70 | not grouped | 0.9x, not grouped | 2.9e-5 | 4.7e-6 |
+
+Static drives, seconds for the whole scan, both with `simd_lanes="auto"`:
+
+| System | Points | `dopri5`, 20 µs | `dop853`, 20 µs | `dopri5`, 100 µs | `dop853`, 100 µs |
+|---|---|---|---|---|---|
+| P(2), 29 levels | 128 | 0.71 | 0.36 | 3.4 | 1.8 |
+| R(2), 38 levels | 64 | 0.44 | 0.25 | 2.0 | 1.3 |
+| R(3), 49 levels | 32 | 1.5 | 0.95 | 8.2 | 4.8 |
+| Rotational cooling, frozen drive, 70 levels | 8 | 1.8 | 1.3 | 9.9 | 5.8 |
+
+- **When to keep `dopri5`.** Rotational cooling and other drives with frequent switching. There, and
+  for state cleanup 1, accuracy limits part of the steps and the longer stable step does not help.
+- **Long interactions.** `maxiters=100_000` lasts about three times as long as with `dopri5`: roughly
+  0.7 to 1.1 ms in the static cases above instead of 0.2 to 0.4 ms. Raise `maxiters` beyond that.
+- **Short pulses and gates** can be stepped over, as with any adaptive solver, and the longer steps
+  make that more likely. Split the integration at the pulse.
+
 ## Dyson-series solver for time-dependent drives
 
 `solver="dyson"` runs on the CPU and handles smooth beam profiles, polarization switching,
@@ -302,9 +356,13 @@ result.metadata["dyson_error_estimate"], result.metadata["dyson_step"]
   weakly drives transitions detuned by a multiple of 1/step. Automatic steps avoid these lengths. A
   fixed step does not, and two fixed steps with a ratio of 2 can then agree on the same wrong value
   (1.7e-5 at both 79.2 and 39.6 ns in one cleanup case).
-- **When to use it.** Up to about 30 levels, above all with several initial states per parameter
-  point. Batch rows with identical parameters are grouped automatically. For static drives use
-  `dense_eig`. For strong phase-modulated drives in large systems use `dopri5`.
+- **When to use it.** Up to about 30 levels with several initial states per parameter point. With
+  12 states it was 3.6x faster than `dopri5` on P(2) and 2.3x on R(2), but only 1.2x on R(3) (49
+  levels) and at most 1.3x on R(0) and Q(1). With one state per point it was no faster than
+  `dopri5` with `simd_lanes="auto"` on any of them; use `dop853` there.
+  Batch rows with identical parameters are grouped automatically. For static drives use
+  `dense_eig`, or `dop853` from 49 levels. For strong phase-modulated drives in large systems use
+  `dopri5`.
 - **Limits.** Switching conditions must be linear in time. Terminal events and sampled quadrature
   are not supported. A saved time that does not fall on a step costs one extra step computed from
   scratch, about 1-2 ms at 26 levels, unless the save times are regular and the drive has no
@@ -405,6 +463,20 @@ Measured on 8 cores (16 logical), against the previous process-based version and
 | 29 levels, 380 points, 109 µs | 2.7 s | 1.1 s | 19 s |
 | 38 levels, 200 points, 20 µs | 6.3 s | 3.0 s | 2.2 s |
 | 38 levels, 200 points, 109 µs | 6.3 s | 2.7 s | 11 s |
+| 49 levels, 32 points, 20 µs | not run | 21 s | 1.5 s |
+| 49 levels, 32 points, 100 µs | not run | 21 s | 8.1 s |
+| 70 levels, 8 points, 20 µs | not run | 59 s | 1.9 s |
+| 70 levels, 8 points, 100 µs | not run | 59 s | 9.6 s |
+
+**From 49 levels, use `dop853` or `dopri5` unless the interaction lasts hundreds of µs.** The cost of
+`dense_eig` does not depend on the interaction time but rises steeply with the number of
+coordinates in the eigenvalue problem: 296 at 29 levels, 580 at 38, 2116 at 49 and 4356 at 70
+(`active_dimension` in `factorizations`, with `collect_stats=True`). With one initial state per
+point, both solvers take equal time at an estimated 5 µs for 29 levels, 25 µs for 38, 270 to
+470 µs for 49 and 600 µs for 70. Several initial states per point favour
+`dense_eig`, which solves each point once. The 49-level system is R(3) F1'=7/2 F'=4, the 70-level
+one rotational cooling with a frozen drive. The break-even times are against `dopri5`; `dop853` needs
+about 0.6x its time, which makes them about 1.7x longer. See [DOP853 solver](#dop853-solver).
 
 The 17- to 38-level "before" times include sending several points per task, which was never
 released on its own.
@@ -541,6 +613,23 @@ system configuration, and library-level validation.
 The single, batch, and scan APIs also support time-dependent CUDA ODEs:
 `evolution_device="cuda", solver="fixed_tsit5"` or `"fixed_ck54"`.
 Install `centrex-tlf[cuda]` for CUDA 12 or `centrex-tlf[cuda13]` for CUDA 13.
+Both take a fixed `dt`, and **too long a step gives nonsense without an error**: `fixed_tsit5` at
+2 ns reached 1e49 on P(2) and R(3). Check that populations sum to 1 and compare with a shorter step
+for every new system and detuning range.
+
+For smooth drives prefer `fixed_ck54`, which is stable at longer steps. 1020 trajectories (516 for
+R(3)) on an RTX 5070 Ti, five Gaussian passes, longest stable step tested:
+
+| System | `fixed_tsit5`, double | `fixed_ck54`, double | `fixed_ck54`, `coupling_precision="single"` |
+|---|---|---|---|
+| P(2), 29 levels, 40 µs | 5.5 s (1.75 ns) | 2.3 s (3.5 ns) | 1.9 s (3 ns) |
+| R(2), 38 levels, 40 µs | 5.6 s (3 ns) | 2.5 s (6 ns) | 1.8 s (5 ns) |
+| R(3) F1'=7/2 F'=4, 49 levels, 10 µs | 7.3 s (1.75 ns) | 2.5 s (3.5 ns) | 1.3 s (3 ns) |
+
+At 3 ns its largest density-matrix error, also at the peak of a pass, was 1.7e-8 in double and 3.0e-8
+in single precision. Rotational cooling gains 1.35x at 2 ns in double precision. State cleanup 1
+gains nothing at equal error.
+
 CuPy and a compatible NVIDIA driver are required; the existing static dense
 CUDA path uses the separate PyTorch `gpu` extra. CPU-only imports require neither.
 CuPy also needs matching CUDA runtime libraries, NVRTC and toolkit headers for
@@ -1114,7 +1203,7 @@ batch = solve_lindblad_batch(
 ```
 
 Leave `execution_mode` at its default. Grouping requires the structured CPU
-mode, a plan resolving to `avx2_fma`, and `dopri5` or `tsit5`. It supports
+mode, a plan resolving to `avx2_fma`, and `dopri5`, `tsit5` or `dop853`. It supports
 the usual batch outputs, including selected coherences and integrals.
 Stop events are unsupported. There is no per-system compilation.
 
@@ -1162,7 +1251,7 @@ independently otherwise:
 - `density_reduction` is not `"off"`. With `"auto"`, at least half of the
   density must be omissible, the same rule as for independent stepping.
 - Every initial state is compatible with that reduction.
-- The solve is one that supports grouping: `dopri5` or `tsit5`, the default
+- The solve is one that supports grouping: `dopri5`, `tsit5` or `dop853`, the default
   execution mode, an AVX2/FMA CPU and no stop event.
 
 In 22 timed cases on the same three systems and 1, 8 or 16 threads, the 19
@@ -1456,7 +1545,8 @@ to use blocks.
 
 The Rust DOPRI5 and Tsit5 solvers use AVX2 for RK stage arithmetic and
 single-trajectory error estimation when available, with scalar tails and
-fallback. They retain the scalar summation order. This is independent of
+fallback. They retain the scalar summation order. DOP853 uses AVX2 and FMA,
+so its results can differ at rounding level between CPUs. This is independent of
 trajectory grouping with `simd_lanes`.
 
 `solve_lindblad`, `solve_lindblad_batch` and the scan helpers accept
@@ -1469,7 +1559,7 @@ trajectory grouping with `simd_lanes`.
 | `"on"` | Require the block algorithm even if few or no coordinates can be omitted. Reject incompatible solves or initial states. |
 
 Block evolution requires the default packed D+S+U execution mode, a resolved
-`avx2_fma` kernel, DOPRI5 or Tsit5 and no terminal event.
+`avx2_fma` kernel, DOPRI5, Tsit5 or DOP853 and no terminal event.
 Independent trajectories can run in parallel. To check dispatch, pass
 `collect_stats=True` and inspect `result.solver_stats["reduced_trajectories"]`.
 CUDA has its own setting, `CudaSolverOptions(density_reduction=...)`.

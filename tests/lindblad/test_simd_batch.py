@@ -55,7 +55,7 @@ def states():
 
 
 @pytest.mark.parametrize("lanes", [2, 4, 8])
-@pytest.mark.parametrize("solver", ["dopri5", "tsit5"])
+@pytest.mark.parametrize("solver", ["dopri5", "tsit5", "dop853"])
 @pytest.mark.parametrize(
     "output",
     [
@@ -186,7 +186,7 @@ GROUP_OPTIONS = dict(
 @pytest.mark.parametrize("modulated", [False, True])
 @pytest.mark.parametrize("reduction", ["auto", "on"])
 @pytest.mark.parametrize("lanes", [2, 4, 8])
-@pytest.mark.parametrize("solver", ["dopri5", "tsit5"])
+@pytest.mark.parametrize("solver", ["dopri5", "tsit5", "dop853"])
 def test_grouped_detunings_match_independent(modulated, reduction, lanes, solver):
     plan = _three_level(modulated)
     # Shuffled rows, two drive strengths, uneven detuning counts, varied initial states.
@@ -336,7 +336,7 @@ def test_auto_declines_without_reducible_density_or_kernel(states):
         assert result.metadata["simd_lanes"] == 1
 
 
-@pytest.mark.parametrize("solver,lanes", [("dopri5", 4), ("dense_eig", None)])
+@pytest.mark.parametrize("solver,lanes", [("dopri5", 4), ("dop853", 4), ("dense_eig", None)])
 def test_auto_grid_scan(reducible, solver, lanes):
     scan = {"rabi": [0.3, 0.7], "detuning": np.linspace(-3, 3, 8)}
     options = dict(scan=scan, solver=solver, dt=0.01, abstol=1e-11, reltol=1e-9, threads=1)

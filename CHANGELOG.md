@@ -4,6 +4,12 @@
 
 ### Added
 
+- `solver="dop853"`, an adaptive eighth-order explicit solver (Dormand-Prince 8(5,3)) for
+  `solve_lindblad`, `solve_lindblad_batch` and the scan helpers, with the same options and outputs
+  as `dopri5`. At the same tolerance it is usually 1.3 to 1.9x faster and more accurate, for static
+  and smooth time-dependent drives. It is no faster for state cleanup 1 and about 10% slower for
+  rotational cooling. The default stays `dopri5`. Not available for adjoint responses. See "DOP853
+  solver" in `README_OBE_SOLVER.md`. Requires a rebuilt extension.
 - `solver="dyson"` for time-dependent drives in `solve_lindblad`, `solve_lindblad_batch` and
   `grid_scan`. It tabulates propagators over steps of tens of nanoseconds, treats detunings and
   level splittings exactly, and shares each step between initial states with equal parameters. The

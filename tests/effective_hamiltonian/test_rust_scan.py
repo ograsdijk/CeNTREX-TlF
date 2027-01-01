@@ -72,10 +72,18 @@ RHO0 = np.array([[1.0 + 0j]])
 RABI = np.array([0.0, 1.0, 2.0])
 
 
-def test_grid_scan_applies_each_rabi_rate() -> None:
+@pytest.mark.parametrize("solver", ["dopri5", "dop853"])
+def test_grid_scan_applies_each_rabi_rate(solver: str) -> None:
     plan = _synthetic_plan(_base_parameters())
     result = rust_plan.grid_scan(
-        plan, RHO0, (0.0, 1.0), scan={"Ω0": RABI}, abstol=1e-12, reltol=1e-10, dt=1e-3
+        plan,
+        RHO0,
+        (0.0, 1.0),
+        scan={"Ω0": RABI},
+        solver=solver,
+        abstol=1e-12,
+        reltol=1e-10,
+        dt=1e-3,
     )
     final = np.asarray(result.values).reshape(RABI.size, -1)[:, 0]
     np.testing.assert_allclose(final, np.exp(0.5 * RABI), rtol=1e-8)
