@@ -356,7 +356,13 @@ result.metadata["dyson_error_estimate"], result.metadata["dyson_step"]
   than 3x the tolerance, the largest 14x. Use a 10x smaller tolerance there, or compare with an ODE
   solver. Integrals are compared relative to their size when above 1. `dt` is ignored.
   `dyson_step=40e-9` fixes the step and saves the trial solutions, but gives no error estimate:
-  check it against a shorter step that is not a simple fraction of it.
+  check it against a shorter step that is not a simple fraction of it. A fixed step that is too
+  long fails with `dyson step too long` only when the drive is strong enough. Otherwise the result
+  looks normal: a step of one lifetime (100 ns) gave density errors of 2e-5 to 1e-3 for three-level
+  systems with Rabi rates of 0.6 to 4 decay rates. `metadata["dyson_error_estimate"]` is then NaN, and
+  `metadata["dyson_step"]` is the requested step, also where switches make all steps shorter.
+- **The trace is not a check.** Each step is corrected to conserve it, so it stays 1 even when
+  the populations are wrong.
 - **Narrow pulses.** A pulse much shorter than `t_span` can fall between all the times at which the
   drive is sampled, and is then missed without a warning. `dopri5` has the same problem, and can
   also step over a short gate. Put a saved time at the pulse, or use a fixed step shorter than it.
@@ -376,7 +382,8 @@ result.metadata["dyson_error_estimate"], result.metadata["dyson_step"]
 - **Limits.** Switching conditions must be linear in time. Terminal events and sampled quadrature
   are not supported. A saved time that does not fall on a step costs one extra step computed from
   scratch, about 1-2 ms at 26 levels, unless the save times are regular and the drive has no
-  switches.
+  switches. Each thread can use about 1 GB or more for the tables of large systems with many
+  independent drives; lower `threads` if memory is short.
 
 State cleanup 1 (26 levels, 327 us, 17 passes, X/Z switching), 1020 trajectories, 16 CPU threads
 against an RTX 5070 Ti. Errors are the largest in any density-matrix entry, against `dopri5` at 1e-9
