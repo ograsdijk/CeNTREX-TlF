@@ -1530,8 +1530,8 @@ rabi_rate = power_to_rabi_rectangular_beam(power, abs(model.reference_main_coupl
 ```
 
 The effective models keep the excited levels of both parities, because a static field mixes them.
-Pass `retain_opposite_parity_levels=False` for one parity, which is the default of
-`generate_OBE_system_transitions`. Use the same setting in both when comparing them.
+`generate_OBE_system_transitions` does the same when the electric field is not zero and keeps one
+parity otherwise. Pass `retain_opposite_parity_levels=False` to either for one parity.
 
 Choose a `master_field` where the main pair is not weak, or pass another pair with `ground_main`
 and `excited_main`. A `WeakMainCouplingWarning` is only given for `master_field`, and

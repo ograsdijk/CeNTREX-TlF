@@ -72,7 +72,13 @@ def test_generate_obe_system_transitions_retains_opposite_parity_levels():
         polarizations=[[couplings.polarization_X]],
     )
 
-    default = lindblad.generate_OBE_system_transitions(
+    one_parity = lindblad.generate_OBE_system_transitions(
+        [trans],
+        transition_selectors,
+        E=np.array([0.0, 0.0, 200.0]),
+        retain_opposite_parity_levels=False,
+    )
+    automatic = lindblad.generate_OBE_system_transitions(
         [trans],
         transition_selectors,
         E=np.array([0.0, 0.0, 200.0]),
@@ -90,9 +96,14 @@ def test_generate_obe_system_transitions_retains_opposite_parity_levels():
         retain_opposite_parity_levels=True,
     )
 
-    default_parities = {
+    assert automatic.QN == retained.QN
+    assert len(automatic.couplings[0].fields) == len(retained.couplings[0].fields)
+    for field, expected in zip(automatic.couplings[0].fields, retained.couplings[0].fields):
+        np.testing.assert_array_equal(field.field, expected.field)
+
+    one_parities = {
         state.largest.P
-        for state in default.excited
+        for state in one_parity.excited
         if state.largest.J == trans.J_excited
         and state.largest.F1 == trans.F1_excited
         and state.largest.F == trans.F_excited
@@ -126,8 +137,8 @@ def test_generate_obe_system_transitions_retains_opposite_parity_levels():
         and state.largest.P == trans.P_excited
     )
 
-    assert default_parities == {trans.P_excited}
+    assert one_parities == {trans.P_excited}
     assert retained_parities == {trans.P_excited, -trans.P_excited}
-    assert len(retained.excited) == len(default.excited) + 1
+    assert len(retained.excited) == len(one_parity.excited) + 1
     assert len(retained_from_setup.excited) == len(retained.excited)
     assert abs(retained.couplings[0].fields[0].field[initial_idx, addressed_idx]) > 0.1

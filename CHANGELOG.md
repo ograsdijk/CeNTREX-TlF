@@ -25,9 +25,9 @@
 - `retain_opposite_parity_levels` on the effective models' prepare functions and
   `build_compact_reference_decomposed_bundle`, as on the OBE builders. It keeps the excited levels of
   the opposite parity, which a static field mixes in and the laser then drives. On by default, so
-  results in a field change; `False` gives the earlier levels. The OBE builders still default to one
-  parity. For Q(1) F1'=3/2 F'=1 with Z light at 200 V/cm, 50 us at a Rabi rate of 2π x 1.56 MHz gives 0.324
-  photons with it and 0.278 without.
+  results in a field change; `False` gives the earlier levels. For Q(1)
+  F1'=3/2 F'=1 with Z light at 200 V/cm, 50 us at a Rabi rate of 2π x 1.56 MHz gives 0.324 photons
+  with it and 0.278 without.
 - `weak_main_fraction`, `ground_main` and `excited_main` on the effective models' prepare functions
   and `build_compact_reference_decomposed_bundle`, to set the tolerance of the weak-main-coupling
   warning or choose the main pair.
@@ -40,6 +40,12 @@
 
 ### Changed
 
+- `generate_OBE_system_transitions`, `setup_OBE_system_transitions` and
+  `generate_reduced_hamiltonian_transitions` keep the excited levels of both parities when the electric
+  field is not zero, because the field mixes them. Results in a field change: on ten R(0), Q(1), R(1),
+  P(2) and R(2) lines the photon number changed by at most 0.7% at 10 V/cm, 2.3% at 25 V/cm and 14% at
+  200 V/cm, mostly with Z light. Nothing changes without an electric field, whatever the magnetic field.
+  The default of `retain_opposite_parity_levels` is now `None`; pass `False` for the earlier levels.
 - The effective model with a changing field solves 35 to 200x faster from an initial
   state without coherences and 15 to 70x with them, on six transitions of 13 to 31 levels, with
   unchanged results. A 20-level Q(1) F1'=3/2 F'=2 trajectory of 50 us takes 17 instead of

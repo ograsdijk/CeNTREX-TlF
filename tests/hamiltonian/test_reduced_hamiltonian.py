@@ -3,6 +3,7 @@ import warnings
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from centrex_tlf import hamiltonian, states, transitions
 from centrex_tlf.hamiltonian.reduced_hamiltonian import (
@@ -177,9 +178,10 @@ def test_generate_reduced_hamiltonian_transitions_retains_opposite_parity_levels
     transition = transitions.Q1_F1_1o2_F0
     electric_field = np.array([0.0, 0.0, 200.0])
 
-    default = hamiltonian.generate_reduced_hamiltonian_transitions(
+    one_parity = hamiltonian.generate_reduced_hamiltonian_transitions(
         [transition],
         E=electric_field,
+        retain_opposite_parity_levels=False,
     )
     retained = hamiltonian.generate_reduced_hamiltonian_transitions(
         [transition],
@@ -187,9 +189,9 @@ def test_generate_reduced_hamiltonian_transitions_retains_opposite_parity_levels
         retain_opposite_parity_levels=True,
     )
 
-    default_parities = {
+    one_parities = {
         state.P
-        for state in default.B_states_basis
+        for state in one_parity.B_states_basis
         if state.J == transition.J_excited
         and state.F1 == transition.F1_excited
         and state.F == transition.F_excited
@@ -202,6 +204,30 @@ def test_generate_reduced_hamiltonian_transitions_retains_opposite_parity_levels
         and state.F == transition.F_excited
     }
 
-    assert default_parities == {transition.P_excited}
+    assert one_parities == {transition.P_excited}
     assert retained_parities == {transition.P_excited, -transition.P_excited}
-    assert len(retained.B_states) == len(default.B_states) + 1
+    assert len(retained.B_states) == len(one_parity.B_states) + 1
+
+
+@pytest.mark.parametrize(
+    "E, B, retained",
+    [
+        ([0, 0, 0], [0, 0, 1e-5], False),
+        ([0, 0, 0], [0, 0, 10], False),  # a magnetic field does not mix the parities
+        ([0, 0, 1e-3], [0, 0, 1e-3], True),
+        ([0, 0, -200], [0, 0, 1e-3], True),
+        ([10, 0, 0], [0, 0, 10], True),
+    ],
+)
+def test_opposite_parity_is_retained_by_default_in_an_electric_field(E, B, retained):
+    transition = transitions.Q1_F1_1o2_F0
+    arguments = dict(E=np.array(E, dtype=float), B=np.array(B, dtype=float))
+
+    def levels(**kwargs):
+        return hamiltonian.generate_reduced_hamiltonian_transitions(
+            [transition], **arguments, **kwargs
+        ).B_states_basis
+
+    assert levels() == levels(retain_opposite_parity_levels=retained)
+    assert len(levels(retain_opposite_parity_levels=False)) == 1
+    assert len(levels(retain_opposite_parity_levels=True)) == 2

@@ -51,6 +51,17 @@ __all__ = [
 ]
 
 
+def _resolve_retain_opposite_parity(
+    retain: Optional[bool], E: npt.ArrayLike
+) -> bool:
+    """Retain both parities in an electric field unless the caller chose a setting.
+
+    Only an electric field mixes the parities; a magnetic field does not. The effect
+    vanishes smoothly towards zero field, so there is no threshold.
+    """
+    return bool(np.any(np.asarray(E))) if retain is None else retain
+
+
 def _retain_opposite_parity_levels(
     selector: QuantumSelector,
 ) -> QuantumSelector:
@@ -750,7 +761,7 @@ def generate_reduced_hamiltonian_transitions(
     nuclear_spins: TlFNuclearSpins = TlFNuclearSpins(),
     minimum_amplitude: float = 5e-3,
     minimum_coupling: float = 1e-3,
-    retain_opposite_parity_levels: bool = False,
+    retain_opposite_parity_levels: Optional[bool] = None,
     use_omega_basis: bool = True,
     transform: Optional[npt.NDArray[np.complex128]] = None,
     H_func_X: Optional[Callable] = None,
@@ -790,7 +801,9 @@ def generate_reduced_hamiltonian_transitions(
             of the selected transition. Opposite parity may already be present in the
             Hamiltonian construction used for field mixing; this option controls
             whether those additional dressed levels are kept as explicit levels in the
-            reduced OBE system. Defaults to False.
+            reduced OBE system. Defaults to None: True if E is not zero, which mixes
+            the parities, and False otherwise. B and fields applied inside H_func_X
+            or H_func_B do not count.
         use_omega_basis: Use Ω basis for B state calculation (faster). Defaults to
             True.
         transform: Optional unitary X uncoupled-to-coupled transformation for the
@@ -806,6 +819,9 @@ def generate_reduced_hamiltonian_transitions(
     """
     if not len(transitions):
         raise ValueError("transitions must contain at least one transition")
+    retain_opposite_parity_levels = _resolve_retain_opposite_parity(
+        retain_opposite_parity_levels, E
+    )
     _J_ground: List[int] = []
     excited_states_selectors = []
     optical_states_approx: list[list[CoupledBasisState]] = []
