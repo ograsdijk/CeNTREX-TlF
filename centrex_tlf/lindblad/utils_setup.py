@@ -213,6 +213,7 @@ def _generate_couplings(
 ) -> List[Any]:
     couplings = []
     for ts in transition_selectors:
+        ts.check_mains()
         if ts.ground_main is not None and ts.excited_main is not None:
             couplings.append(
                 couplings_tlf.generate_coupling_field(
@@ -228,6 +229,7 @@ def _generate_couplings(
                     pol_main=ts.polarizations[0],
                     normalize_pol=normalize_pol,
                     weak_main_fraction=weak_main_fraction,
+                    _default_main=ts.uses_default_mains,
                 )
             )
         else:
@@ -479,9 +481,12 @@ def generate_OBE_system(
                         coupling matrix. Lower it when a deliberately weak main
                         pair is intended, or pass 0 to silence the warning. A main
                         pair that is pruned from the coupling matrix warns whatever
-                        the value. One value applies to every transition, so with
-                        several, prefer a value just below the intended ratio: 0
-                        also hides the warning for the others. Defaults to 1e-2.
+                        the value. A main pair chosen by the package warns
+                        below ten times this fraction. 0 does not silence the
+                        warning that a very weak default pair is replaced.
+                        One value applies to every transition, so with several,
+                        prefer a value just below the intended ratio: 0 also
+                        hides the warning for the others. Defaults to 1e-2.
 
     Returns:
         OBESystem: container holding the generated values
@@ -605,9 +610,12 @@ def generate_OBE_system_transitions(
                         coupling matrix. Lower it when a deliberately weak main
                         pair is intended, or pass 0 to silence the warning. A main
                         pair that is pruned from the coupling matrix warns whatever
-                        the value. One value applies to every transition, so with
-                        several, prefer a value just below the intended ratio: 0
-                        also hides the warning for the others. Defaults to 1e-2.
+                        the value. A main pair chosen by the package warns
+                        below ten times this fraction. 0 does not silence the
+                        warning that a very weak default pair is replaced.
+                        One value applies to every transition, so with several,
+                        prefer a value just below the intended ratio: 0 also
+                        hides the warning for the others. Defaults to 1e-2.
 
     Returns:
         OBESystem: container holding the generated values

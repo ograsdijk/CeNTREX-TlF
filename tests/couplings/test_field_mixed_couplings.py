@@ -510,6 +510,134 @@ def test_automatic_main_selection_falls_back_to_field_mixed_pairs():
     np.testing.assert_allclose(me(g[g_idx], e[e_idx]), best_mF0, rtol=1e-6)
 
 
+# With X light the default selection names F1=7/2 F=4 -> F1'=5/2 F'=3, which is below 1e-2
+# of the strongest coupling, although an mF = 0 ground state of F1=5/2 F=3 couples strongly.
+WEAK_DEFAULT_TRANSITION = transitions.Q3_F1_5o2_F3
+WEAK_DEFAULT_FIELD = np.array([0.0, 0.0, 200.0])
+
+
+def _weak_default_selector():
+    return couplings.generate_transition_selectors([WEAK_DEFAULT_TRANSITION], [[POL_X]])[0]
+
+
+def _build_weak_default(selector, **kwargs):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        system = lindblad.generate_OBE_system_transitions(
+            [WEAK_DEFAULT_TRANSITION],
+            [selector],
+            E=WEAK_DEFAULT_FIELD,
+            B=B_SMALL,
+            normalize_pol=True,
+            **kwargs,
+        )
+    return system, [str(w.message) for w in caught]
+
+
+@pytest.mark.parametrize("weak_main_fraction", [0.0, 1e-2])
+@pytest.mark.parametrize("has_mains", [True, False])
+def test_weak_default_main_pair_is_replaced(has_mains, weak_main_fraction):
+    """A default pair far below the strongest coupling must not set the Rabi scale.
+
+    has_mains=False goes through generate_coupling_field_automatic. weak_main_fraction
+    controls a warning only, so it must not change which pair is used.
+    """
+    selector = _weak_default_selector()
+    if not has_mains:
+        selector = replace(selector, ground_main=None, excited_main=None)
+    system, messages = _build_weak_default(selector, weak_main_fraction=weak_main_fraction)
+
+    coupling = system.couplings[0]
+    strongest = np.abs(coupling.fields[0].field).max()
+    assert abs(coupling.main_coupling) > 0.5 * strongest
+    ground = coupling.ground_main.largest
+    assert (ground.F1, ground.F, ground.mF) == (2.5, 3, 0)
+    assert len([m for m in messages if "is replaced by" in m]) == 1
+    assert not [m for m in messages if "is weak" in m]
+
+    # The Hamiltonian must use the new pair for both the Rabi scale and the detuning zero.
+    g, e = system.QN.index(coupling.ground_main), system.QN.index(coupling.excited_main)
+    values = {selector.Ω: 1.0, selector.δ: 0.0, selector.polarization_symbols[0]: 1.0}
+    H = system.H_symbolic
+    assert abs(complex(H[g, e].subs(values))) == pytest.approx(0.5)
+    assert complex(H[g, g].subs(values)) == pytest.approx(complex(H[e, e].subs(values)), abs=1.0)
+
+
+@pytest.mark.parametrize("assign_afterwards", [True, False])
+def test_explicit_weak_main_pair_is_never_replaced(assign_afterwards):
+    """The same weak pair, named by the user, is kept and only warned about."""
+    default = _weak_default_selector()
+    ground, excited = 1 * default.ground_main, 1 * default.excited_main
+    if assign_afterwards:
+        selector = _weak_default_selector()
+        selector.ground_main, selector.excited_main = ground, excited
+    else:
+        selector = couplings.generate_transition_selectors(
+            [WEAK_DEFAULT_TRANSITION], [[POL_X]], [ground], [excited]
+        )[0]
+    system, messages = _build_weak_default(selector)
+
+    assert system.couplings[0].ground_main.largest == ground.largest
+    assert system.couplings[0].excited_main.largest == excited.largest
+    assert len([m for m in messages if "is weak" in m]) == 1
+    assert not [m for m in messages if "is replaced by" in m]
+
+
+@pytest.mark.parametrize("given", ["ground", "excited"])
+def test_only_one_main_state_raises(given):
+    """A lone main state used to be ignored or combined with an unrelated default."""
+    default = _weak_default_selector()
+    state = getattr(default, f"{given}_main")
+    other = "excited" if given == "ground" else "ground"
+
+    with pytest.raises(ValueError, match=f"{given}_mains is given without {other}_mains"):
+        couplings.generate_transition_selectors(
+            [WEAK_DEFAULT_TRANSITION], [[POL_X]], **{f"{given}_mains": [state]}
+        )
+    # one missing state inside the lists, and a selector edited by hand
+    with pytest.raises(ValueError, match=f"has {given}_main but no {other}_main"):
+        couplings.generate_transition_selectors(
+            [WEAK_DEFAULT_TRANSITION],
+            [[POL_X]],
+            **{f"{given}_mains": [state], f"{other}_mains": [None]},
+        )
+    with pytest.raises(ValueError, match=f"has {given}_main but no {other}_main"):
+        _build_weak_default(replace(default, **{f"{other}_main": None}))
+
+
+@pytest.mark.parametrize(
+    "weak_main_fraction, named, warns",
+    [(1e-2, False, True), (1e-3, False, False), (0.0, False, False), (1e-2, True, False)],
+)
+def test_rather_weak_default_main_pair_is_kept_with_a_warning(weak_main_fraction, named, warns):
+    """At 200 V/cm the default pair has about 0.06 of the strongest coupling: too strong to
+    be replaced, but weak enough to matter for a Rabi rate set directly."""
+    transition = transitions.P3_F1_3o2_F2
+    selector = couplings.generate_transition_selectors([transition], [[POL_X]])[0]
+    ground, excited = selector.ground_main.largest, selector.excited_main.largest
+    if named:
+        selector.ground_main, selector.excited_main = 1 * ground, 1 * excited
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        system = lindblad.generate_OBE_system_transitions(
+            [transition],
+            [selector],
+            E=np.array([0.0, 0.0, 200.0]),
+            B=B_SMALL,
+            normalize_pol=True,
+            weak_main_fraction=weak_main_fraction,
+        )
+
+    coupling = system.couplings[0]
+    assert coupling.ground_main.largest == ground
+    assert coupling.excited_main.largest == excited
+    ratio = abs(coupling.main_coupling) / np.abs(coupling.fields[0].field).max()
+    assert 0.02 < ratio < 0.09
+    messages = [str(w.message) for w in caught if "main" in str(w.message)]
+    assert len(messages) == (1 if warns else 0)
+    assert all("default main pair" in m and "times harder" in m for m in messages)
+
+
 def _coupling_field_200(**kwargs):
     selector = _selectors(*_forbidden_main_states())[0]
     H = hamiltonian.generate_reduced_hamiltonian_transitions(
@@ -530,3 +658,27 @@ def test_fully_pruned_coupling_matrix_warns():
 def test_invalid_weak_main_fraction_raises(value):
     with pytest.raises(ValueError, match="weak_main_fraction must be zero or positive"):
         _coupling_field_200(weak_main_fraction=value)
+
+
+@pytest.mark.parametrize("default", [True, False])
+def test_zero_main_coupling_is_replaced_only_for_a_default_pair(default):
+    """Without a field the ΔF = 2 pair has no coupling at all. That is an error for a pair
+    the user named, but a default pair must fall back to a strong one."""
+    ground, excited = _forbidden_main_states()
+    selector = _selectors(ground, excited)[0]
+    if default:
+        selector = replace(selector, _default_mains=(ground, excited))
+
+    def build():
+        return lindblad.generate_OBE_system_transitions(
+            [TRANSITION], [selector], E=np.zeros(3), B=B_SMALL, normalize_pol=True
+        )
+
+    if not default:
+        with pytest.raises(ValueError, match="is zero"):
+            build()
+        return
+    with pytest.warns(UserWarning, match="is replaced by"):
+        coupling = build().couplings[0]
+    strongest = np.abs(coupling.fields[0].field).max()
+    assert abs(coupling.main_coupling) > 0.5 * strongest

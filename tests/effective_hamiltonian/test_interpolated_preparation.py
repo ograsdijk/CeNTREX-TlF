@@ -433,3 +433,23 @@ def test_other_polarizations_drive_the_model(vector, name):
         )
         coupling = patch.bundle.h_opt[block] * abs(model.reference_main_coupling)
         assert np.sum(np.abs(coupling) ** 2) == pytest.approx(strength, rel=5e-3)
+
+
+def test_line_frequency_follows_a_replaced_default_pair():
+    """A weak default pair is replaced in the build, and the frequency must follow it."""
+    kwargs = dict(R4, electric_field=(0.0, 0.0, 200.0))
+    with pytest.warns(WeakMainCouplingWarning, match="is replaced by"):
+        default, _ = build_compact_reference_decomposed_bundle(**kwargs)
+    used = default.couplings[0]
+    assert (used.ground_main.largest.F1, used.ground_main.largest.F) == (7 / 2, 3)
+
+    def frequency_MHz(pair):
+        system, _ = build_compact_reference_decomposed_bundle(
+            **kwargs, **pair, weak_main_fraction=0
+        )
+        return _compact_transition_frequency(system) / (2 * np.pi * 1e6)
+
+    frequency = _compact_transition_frequency(default) / (2 * np.pi * 1e6)
+    assert frequency == pytest.approx(frequency_MHz(STRONG_PAIR), abs=1e-3)
+    # The original default pair lies 0.65 MHz away.
+    assert abs(frequency - frequency_MHz(WEAK_PAIR)) > 0.5

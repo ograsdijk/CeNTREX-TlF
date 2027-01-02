@@ -43,6 +43,10 @@ MAIN_COUPLING_ZERO_TOL = 1e-12
 # is below this fraction of the strongest element of its coupling matrix.
 DEFAULT_WEAK_MAIN_FRACTION = 1e-2
 
+# A main pair the user did not choose is reported earlier, below this many times
+# `weak_main_fraction`: nothing else shows that the Rabi rate refers to a weak pair.
+DEFAULT_PAIR_WARNING_FACTOR = 10
+
 
 class WeakMainCouplingWarning(UserWarning):
     """The main pair is weak or pruned, which makes it a poor Rabi rate reference."""
@@ -590,6 +594,43 @@ def select_main_states_indices_coupling(
     return chosen
 
 
+def _strong_main_pair(
+    field: npt.NDArray[np.complex128],
+    ground_states: Sequence[states.CoupledState],
+    excited_states: Sequence[states.CoupledState],
+    QN: Sequence[states.CoupledState],
+    mF0_preference_fraction: float = 0.5,
+    tie_fraction: float = 0.95,
+) -> Tuple[int, int]:
+    """Indices into ground_states and excited_states of a strongly coupled pair.
+
+    An mF = 0 ground state is preferred while it reaches ``mF0_preference_fraction`` of
+    the strongest coupling. Couplings within ``tie_fraction`` of the best count as equal
+    and the last one in scan order is taken, as the default selection does, so that
+    rounding cannot decide between the +mF and -mF partners.
+    """
+    position = {id(state): idx for idx, state in enumerate(QN)}
+
+    def index(state: states.CoupledState) -> int:
+        idx = position.get(id(state))
+        return list(QN).index(state) if idx is None else idx
+
+    strength = np.abs(
+        field[
+            np.ix_([index(g) for g in ground_states], [index(e) for e in excited_states])
+        ]
+    )
+    is_mF0 = np.array(
+        [getattr(g.largest, "mF", None) == 0 for g in ground_states], dtype=bool
+    )
+    candidates = np.where(is_mF0[:, None], strength, 0.0)
+    if candidates.max() < mF0_preference_fraction * strength.max():
+        candidates = strength
+    # transposed: excited states are the outer loop of the scan order
+    excited_idx, ground_idx = np.nonzero(candidates.T >= tie_fraction * candidates.max())
+    return int(ground_idx[-1]), int(excited_idx[-1])
+
+
 def generate_coupling_field(
     ground_main_approx: states.CoupledState,
     excited_main_approx: states.CoupledState,
@@ -617,6 +658,7 @@ def generate_coupling_field(
             states.CoupledState,
         ]
     ] = None,
+    _default_main: bool = False,
 ) -> CouplingFields:
     """Generate coupling fields for optical transitions with multiple polarizations.
 
@@ -650,10 +692,16 @@ def generate_coupling_field(
             the strongest element of the coupling matrix. main_coupling is the Rabi
             normalization reference, so a mixing-only main pair silently inflates every
             Rabi rate. Pass 0 to silence this warning. A main pair that is pruned from
-            the coupling matrix warns whatever the value. Defaults to 1e-2.
+            the coupling matrix warns whatever the value. A main pair chosen by the
+            package warns below ten times this fraction. It never decides whether such a
+            pair is replaced, and 0 does not silence the warning about a replacement.
+            Defaults to 1e-2.
         _dressed (tuple | None): Optionally supply already field-dressed
             (ground_states, excited_states, ground_main, excited_main) to avoid repeating
             the state assignment. Internal use.
+        _default_main (bool): The main pair was chosen by the package, not by the user.
+            It is then replaced, with a warning, by a strongly coupled pair when it falls
+            below DEFAULT_WEAK_MAIN_FRACTION of the strongest element. Internal use.
 
     Returns:
         CouplingFields: Dataclass containing ground/excited states, couplings for each
@@ -751,17 +799,6 @@ def generate_coupling_field(
         normalize_pol=normalize_pol,
     )
 
-    # The mixed-state matrix element is the authoritative test: it already accounts for
-    # any Stark/Zeeman mixing that makes a bare-forbidden pair driveable. The E1
-    # selection rules are consulted only to explain a vanishing element.
-    if abs(ME_main) < MAIN_COUPLING_ZERO_TOL:
-        raise ValueError(
-            f"main coupling element for {ground_main_approx} -> "
-            f"{excited_main_approx} is zero (|ME| = {abs(ME_main):.3e}), "
-            f"pol = {pol_main}; "
-            + _explain_zero_main_coupling(ground_main, excited_main, pol_main)
-        )
-
     couplings = []
     for pol in pol_vecs:
         coupling = generate_coupling_matrix(
@@ -783,6 +820,7 @@ def generate_coupling_field(
     # divided by it when the symbolic Hamiltonian is built. A main pair that is only
     # weakly allowed (e.g. driveable solely through field mixing) therefore inflates
     # every Rabi rate in the system without any other visible symptom.
+    strongest = 0.0
     if couplings:
         # compare against the matrix built with pol_main where possible: ME_main is
         # evaluated for pol_main, and pruning is applied per matrix, so mixing
@@ -802,6 +840,51 @@ def generate_coupling_field(
             strongest = float(np.abs(reference.field).max())
         else:
             strongest = max(float(np.abs(c.field).max()) for c in couplings)
+
+        # The default pair is picked by position among the pairs allowed by the bare
+        # selection rules, without looking at its strength. The threshold is fixed, so
+        # that weak_main_fraction only ever controls a warning and never the result.
+        if (
+            _default_main
+            and reference is not None
+            and abs(ME_main) < DEFAULT_WEAK_MAIN_FRACTION * strongest
+        ):
+            weak_pair = f"{ground_main.largest} -> {excited_main.largest}"
+            weak_ME = abs(ME_main)
+            idg, ide = _strong_main_pair(
+                reference.field, ground_states, excited_states, QN
+            )
+            ground_main, excited_main = ground_states[idg], excited_states[ide]
+            ME_main = coupling_element(
+                ground_main,
+                excited_main,
+                pol_vec=np.asarray(pol_main, dtype=np.complex128),
+                normalize_pol=normalize_pol,
+            )
+            warnings.warn(
+                f"the default main pair {weak_pair} is replaced by "
+                f"{ground_main.largest} -> {excited_main.largest}: its coupling "
+                f"{weak_ME:.3e} is below {DEFAULT_WEAK_MAIN_FRACTION:g} of the strongest "
+                f"one ({strongest:.3e}), the new pair has {abs(ME_main):.3e}. The main "
+                f"pair sets the Rabi normalization and the zero of the detuning, and this "
+                f"choice can change with the field. Pass ground_mains and excited_mains "
+                f"to generate_transition_selectors to fix the pair.",
+                WeakMainCouplingWarning,
+                stacklevel=2,
+            )
+
+    # The mixed-state matrix element is the authoritative test: it already accounts for
+    # any Stark/Zeeman mixing that makes a bare-forbidden pair driveable. The E1
+    # selection rules are consulted only to explain a vanishing element.
+    if abs(ME_main) < MAIN_COUPLING_ZERO_TOL:
+        raise ValueError(
+            f"main coupling element for {ground_main_approx} -> "
+            f"{excited_main_approx} is zero (|ME| = {abs(ME_main):.3e}), "
+            f"pol = {pol_main}; "
+            + _explain_zero_main_coupling(ground_main, excited_main, pol_main)
+        )
+
+    if couplings:
         pruned = abs(ME_main) < max(
             absolute_coupling, relative_coupling * strongest
         )
@@ -840,6 +923,24 @@ def generate_coupling_field(
                 f"normalization cancels. Pass a more strongly coupled "
                 f"ground_main/excited_main pair, or set weak_main_fraction=0 to "
                 f"silence this.",
+                WeakMainCouplingWarning,
+                stacklevel=2,
+            )
+        elif (
+            _default_main
+            and strongest > 0
+            and abs(ME_main)
+            < min(1.0, DEFAULT_PAIR_WARNING_FACTOR * weak_main_fraction) * strongest
+        ):
+            warnings.warn(
+                f"the default main pair {ground_main.largest} -> "
+                f"{excited_main.largest} has only {abs(ME_main) / strongest:.2e} of the "
+                f"strongest coupling ({abs(ME_main):.3e} against {strongest:.3e}). A "
+                f"Rabi rate set directly applies to this pair, so the strongest one is "
+                f"driven {strongest / abs(ME_main):.0f} times harder; the "
+                f"power_to_rabi_* helpers are unaffected. Pass ground_mains and "
+                f"excited_mains to generate_transition_selectors to choose the pair, or "
+                f"set weak_main_fraction=0 to silence this.",
                 WeakMainCouplingWarning,
                 stacklevel=2,
             )
@@ -894,8 +995,11 @@ def generate_coupling_field_automatic(
                                             Defaults to 1e-6.
         normalize_pol (bool): normalize the polarization vectors. Defaults to True.
         weak_main_fraction (float): warn when the main coupling is below this fraction
-                                            of the strongest one, 0 to silence, see
-                                            generate_coupling_field. Defaults to 1e-2.
+                                            of the strongest one, ten times earlier
+                                            for the pair chosen here. 0 silences this,
+                                            but not the warning that a very weak pair
+                                            is replaced, see generate_coupling_field.
+                                            Defaults to 1e-2.
 
     Returns:
         dictionary: CouplingFields dataclass with the coupling information.
@@ -976,6 +1080,7 @@ def generate_coupling_field_automatic(
         absolute_coupling=absolute_coupling,
         normalize_pol=normalize_pol,
         weak_main_fraction=weak_main_fraction,
+        _default_main=True,
         _dressed=(
             ground_states,
             excited_states,
