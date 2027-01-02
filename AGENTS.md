@@ -337,11 +337,13 @@ Capabilities that already exist — check here before building something new.
 - **Field curves.** Stark and Zeeman energies vs field: `generate_uncoupled_hamiltonian_X_function`
   / `generate_coupled_hamiltonian_B_function` give `H_func(E, B)`; track state identity across
   fields with `reorder_evecs` or `find_exact_states`. Examples in `examples/hamiltonian/`.
-- **Effective models keep both excited parities, the OBE builders only one.** The prepare functions in
-  `effective_hamiltonian` default to `retain_opposite_parity_levels=True`, `generate_OBE_system_transitions`
-  to `False`; set them equal when comparing. Keeping both changes nothing at 0 V/cm, but at 200 V/cm it
-  changed the photon number by 1-3% on R(0), R(1) and
-  P(2) and by 9-16% on Q(1) F1'=3/2 with Z light. Other F' levels of the same F1' are still left out.
+- **Both excited parities are kept in an electric field.** `retain_opposite_parity_levels` defaults to
+  `None` on the OBE builders and `generate_reduced_hamiltonian_transitions`: `True` when `E` is not zero,
+  `False` otherwise (a magnetic field does not mix the parities). The effective models default to `True`.
+  Dropping the partner changed the photon number by up to 2.3% at 25 V/cm and 14% at 200 V/cm on ten
+  lines, mostly with Z light. Level counts therefore differ between zero and nonzero field. At `E=0` with
+  `B=1e-5` G the ±mF pairs of retained partners mix, so use `B>=1e-3` G if you force `True` there.
+  Other F' levels of the same F1' are still left out.
 - **Branching ratios and level diagrams.** `couplings.calculate_br`,
   `couplings.generate_br_dataframe`, `utils.plotting.plot_level_diagram`.
 - **Field-dressed X→B diagram for one optical transition.**

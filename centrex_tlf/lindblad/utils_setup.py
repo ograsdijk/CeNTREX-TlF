@@ -15,6 +15,7 @@ from centrex_tlf.couplings.utils_compact import (
     insert_levels_coupling_field,
     insert_row_column_indices,
 )
+from centrex_tlf.hamiltonian.reduced_hamiltonian import _resolve_retain_opposite_parity
 from centrex_tlf.transitions import MicrowaveTransition, OpticalTransition
 
 from . import utils_decay as utils_decay
@@ -568,7 +569,7 @@ def generate_OBE_system_transitions(
     H_func_B: Optional[Callable] = None,
     verbose: bool = False,
     normalize_pol: bool = False,
-    retain_opposite_parity_levels: bool = False,
+    retain_opposite_parity_levels: Optional[bool] = None,
     method: str | None = None,
     weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
 ) -> OBESystem:
@@ -584,7 +585,10 @@ def generate_OBE_system_transitions(
         retain_opposite_parity_levels: For optical transitions, retain the
                                         excited-state dressed levels connected to
                                         the opposite bare parity partner in the
-                                        reduced OBE system. Defaults to False.
+                                        reduced OBE system. Defaults to None:
+                                        True if E is not zero, which mixes the
+                                        parities, and False otherwise. B does not
+                                        count.
         H_func_X: Custom H(E, B) returning rad/s matrices in the full uncoupled
                     X construction basis. Precomputed functions require matching J bounds.
         H_func_B: Custom H(E, B) returning rad/s matrices in the full Omega B
@@ -614,7 +618,9 @@ def generate_OBE_system_transitions(
     stol = 1e-3
 
     _warn_deprecated_method(method)
-
+    retain_opposite_parity_levels = _resolve_retain_opposite_parity(
+        retain_opposite_parity_levels, E
+    )
 
     if verbose:
         logging.basicConfig(level=logging.INFO)
@@ -790,7 +796,7 @@ def setup_OBE_system_transitions(
     verbose: bool = False,
     normalize_pol: bool = False,
     Γ: float = hamiltonian.Γ,
-    retain_opposite_parity_levels: bool = False,
+    retain_opposite_parity_levels: Optional[bool] = None,
     method: str | None = None,
     weak_main_fraction: float = DEFAULT_WEAK_MAIN_FRACTION,
 ) -> OBESystem:
@@ -813,7 +819,10 @@ def setup_OBE_system_transitions(
         retain_opposite_parity_levels: For optical transitions, retain the
                                         excited-state dressed levels connected to
                                         the opposite bare parity partner in the
-                                        reduced OBE system. Defaults to False.
+                                        reduced OBE system. Defaults to None:
+                                        True if E is not zero, which mixes the
+                                        parities, and False otherwise. B does not
+                                        count.
         verbose (bool, optional): Log progress to INFO. Defaults to False.
         weak_main_fraction (float): Warn when |main_coupling| of a transition falls
                                         below this fraction of the strongest element
